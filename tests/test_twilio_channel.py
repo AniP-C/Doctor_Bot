@@ -31,6 +31,7 @@ def test_parse_inbound_text():
     assert isinstance(msg, InboundMessage)
     assert msg.channel == "twilio"
     assert msg.sender == "+919812345678"
+    assert msg.recipient == "+14155238886"     # resolves the tenant (Session 2)
     assert msg.text == "Hi Dr Mehra"          # trimmed
     assert msg.message_id == "SM123"
     assert msg.media_urls == []
@@ -40,6 +41,7 @@ def test_parse_inbound_media():
     ch = _channel()
     payload = {
         "From": "whatsapp:+919812345678",
+        "To": "whatsapp:+14155238886",
         "Body": "",
         "MessageSid": "SM456",
         "NumMedia": "1",
@@ -49,3 +51,4 @@ def test_parse_inbound_media():
     msg = ch.parse_inbound(payload)
     assert msg.media_urls == ["https://api.twilio.com/media/abc"]
     assert msg.text == ""
+    assert msg.recipient == "+14155238886"

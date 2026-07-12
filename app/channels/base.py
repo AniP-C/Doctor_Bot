@@ -19,6 +19,10 @@ class InboundMessage:
     sender: str                                   # E.164, no channel prefix (e.g. "+919812345678")
     text: str                                     # body (may be "" for media-only messages)
     message_id: str                               # provider's message id
+    # The clinic-side number the patient wrote TO (E.164, no prefix). One
+    # dedicated number per clinic, so this is what resolves the tenant.
+    # Twilio: the `To` field; Meta: the receiving number's display number.
+    recipient: str = ""
     media_urls: list[str] = field(default_factory=list)
     raw: dict = field(default_factory=dict)       # original payload, kept for debugging
 

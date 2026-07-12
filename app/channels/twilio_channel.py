@@ -40,6 +40,7 @@ class TwilioChannel(MessagingChannel):
             sender=_strip_prefix(payload.get("From", "")),
             text=(payload.get("Body") or "").strip(),
             message_id=payload.get("MessageSid", ""),
+            recipient=_strip_prefix(payload.get("To", "")),
             media_urls=media_urls,
             raw=payload,
         )

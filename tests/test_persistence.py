@@ -14,43 +14,18 @@ They skip otherwise — repository-layer scoping is still covered on SQLite.
 """
 import os
 import uuid
-from pathlib import Path
 
 import pytest
 import sqlalchemy.exc as sa_exc
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import sessionmaker
 
 from app.db import tenant_session
 from app.models import AuditLogEntry, Clinic, ConsentRecord, Patient
 from app.repositories import audit, clinics, consents, patients
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from tests.conftest import run_migrations
 
 EXPECTED_TABLES = {"clinics", "patients", "consent_records", "audit_log_entries"}
-
-
-def run_migrations(url: str) -> None:
-    cfg = Config()
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "head")
-
-
-@pytest.fixture()
-def sqlite_url(tmp_path) -> str:
-    return f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
-
-
-@pytest.fixture()
-def session_factory(sqlite_url):
-    """A fresh, fully-migrated database per test."""
-    run_migrations(sqlite_url)
-    engine = create_engine(sqlite_url)
-    yield sessionmaker(bind=engine, expire_on_commit=False)
-    engine.dispose()
 
 
 def _seed_clinic(session, name: str, number: str) -> Clinic:

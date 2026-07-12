@@ -15,7 +15,7 @@ Twilio / Meta  ──webhook──►  FastAPI (app/main.py)
                         app/channels/*  ◄── the provider boundary
                                 │  InboundMessage / OutboundMessage only
                                 ▼
-                        app/handlers/*  (business logic; Session 3+: FSM + router)
+                        app/handlers/*  (Session 2: identity resolution; Session 3+: FSM + router)
                                 │
                                 ▼
                         app/repositories/*  (the only place queries live)
@@ -52,8 +52,8 @@ it here (Session 15 reviews completeness):
 
 | Event | Introduced | Emitted when |
 |---|---|---|
-| `patient_created` | Session 2 (schema ready since 1) | First contact creates a patient |
-| `consent_granted` | Session 2 (helper since 1) | `record_consent()` on first contact |
+| `patient_created` | Session 2 | First contact creates a patient (`app/handlers/identity.py`) |
+| `consent_granted` | Session 2 | `service` consent recorded on first contact (`app/handlers/identity.py`) |
 
 **Audit payload rule:** event *facts* only (ids, types, statuses). Never
 clinical content, never message bodies containing health data, never secrets.
@@ -75,6 +75,16 @@ CREATE POLICY tenant_isolation ON <t>
   USING      (clinic_id = current_setting('app.current_clinic_id', true)::uuid)
   WITH CHECK (clinic_id = current_setting('app.current_clinic_id', true)::uuid);
 ```
+
+### Tenant resolution (Session 2)
+
+One dedicated WhatsApp number per clinic means the inbound `To` number *is*
+the tenant key: adapters expose it as `InboundMessage.recipient` (E.164, no
+prefix — Twilio maps `To`; the Meta adapter must map the receiving number,
+Session 14). The identity handler looks it up via
+`clinics.get_clinic_by_whatsapp_number()` and only then opens the
+`tenant_session`. Unknown recipient → message dropped with an error log
+(register the clinic with `python -m scripts.create_clinic`).
 
 ### The session-variable pattern
 

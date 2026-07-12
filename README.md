@@ -15,15 +15,20 @@ app/
     twilio_channel.py       # Twilio implementation
     factory.py              # picks the adapter from CHANNEL_PROVIDER
   handlers/
-    echo.py                 # slice-1 logic (echo) — replace with the menu router next
+    identity.py             # Session 2: token parse → identity → consent → ack
+    source_token.py         # [ref:source-campaign] attribution parser
   models/                   # Clinic, Patient, ConsentRecord, AuditLogEntry
   repositories/             # the only place queries live (always clinic-scoped)
   main.py                   # FastAPI app + /webhook/twilio route
 alembic/                    # migrations (0001 = tables + row-level security)
 docs/                       # living docs: build sessions, master plan, architecture
+scripts/
+  create_clinic.py          # operator CLI: register a clinic (tenant)
 tests/
   test_twilio_channel.py    # tests the adapter's parsing boundary
   test_persistence.py       # migrations, scoped round-trips, append-only audit, RLS
+  test_identity.py          # Session 2 acceptance flows (FakeChannel, no network)
+  test_source_token.py      # [ref:…] parser cases
 ```
 
 Two rules: nothing outside `channels/` imports Twilio (handlers only touch
@@ -42,6 +47,14 @@ Postgres row-level security — the pattern is documented in
 [docs/architecture.md](docs/architecture.md). Unit tests run on SQLite (no
 services needed); set `TEST_POSTGRES_URL` to a throwaway Postgres DB to also
 run the RLS enforcement tests.
+
+Before pointing the webhook at the app, register your clinic (the inbound
+`To` number is how a message finds its tenant — unmatched numbers are
+dropped):
+
+```bash
+python -m scripts.create_clinic --name "Mehra Eye Clinic" --whatsapp-number "+14155238886"
+```
 
 ## Setup
 
@@ -88,10 +101,10 @@ pytest
 
 ## Next slice
 
-Replace `handlers/echo.py` with: parse the `[ref:…]` source token from the
-first message → look up returning patients by phone → reply with a numbered
-menu (interactive lists need a registered sender; use numbered text in the
-sandbox). Keep it all behind the `MessagingChannel` interface.
+Session 3 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)):
+conversation state machine in Redis + a numbered-text main menu replacing
+the Session-2 acknowledgement. Numbered text, not interactive lists — those
+need a registered sender (Track B upgrade).
 
 ## Sandbox limits to remember
 

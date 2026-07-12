@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 
 from app.channels.factory import get_channel
 from app.config import settings
-from app.handlers.echo import handle_message
+from app.handlers.identity import handle_message
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("clinic-bot")
@@ -42,7 +42,9 @@ async def twilio_webhook(request: Request) -> Response:
             raise HTTPException(status_code=403, detail="Invalid signature")
 
     inbound = channel.parse_inbound(params)
-    logger.info("Inbound from %s: %r", inbound.sender, inbound.text)
+    # Ids only — no message body. Bodies can carry health-adjacent content
+    # and un-stripped [ref:…] tokens; they don't belong in display logs.
+    logger.info("Inbound %s from %s", inbound.message_id, inbound.sender)
 
     try:
         handle_message(channel, inbound)

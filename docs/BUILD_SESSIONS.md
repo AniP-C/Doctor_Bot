@@ -32,7 +32,7 @@
 |---|---|---|---|---|
 | 0 | Repo bootstrap & channel adapter | — | M | ✅ Done |
 | 1 | Persistence foundations (tenants, consent, audit) | 0 | M | ✅ Done |
-| 2 | Source-tracked entry & patient identity | 1 | S | ⬜ |
+| 2 | Source-tracked entry & patient identity | 1 | S | ✅ Done |
 | 3 | Conversation state machine & menu router | 2 | M | ⬜ |
 | 4 | Clinic profile & static Q&A | 3 | S | ⬜ |
 | 5 | Free-text intent fallback (rule-based v1) | 3 | S | ⬜ |
@@ -342,4 +342,5 @@ _Append a line each time a session completes — date, what changed, anything th
 |---|---|---|
 | | 0 | Walking skeleton built in chat: adapter + echo + tests. |
 | 2026-07-13 | 1 | SQLAlchemy+Alembic; Clinic/Patient/ConsentRecord/AuditLogEntry; RLS in migration 0001 (fail-closed GUC pattern, `clinics` registry exempt — see docs/architecture.md); repositories; docker-compose (PG16+Redis7). Tests green on SQLite; RLS tests gated on `TEST_POSTGRES_URL` (no Docker on dev machine — run them once Postgres is reachable). Next session: use `tenant_session()` + `repositories.*`, emit `patient_created`/`consent_granted` audit events. |
+| 2026-07-13 | 2 | `source_token.py` parser + `identity.py` handler replace echo; first contact = patient + `service` consent (raw first message kept as evidence) + audit events, committed BEFORE the ack is sent; repeat contact recognized, first-touch source/campaign never overwritten. Added `InboundMessage.recipient` (inbound `To` → tenant) — **Session 14 note:** Meta adapter must populate it. `scripts/create_clinic.py` seeds the tenant; unmatched recipient numbers are dropped. Session 3: replace the ack with the menu + Redis FSM; reuse `parse_source_token().cleaned_text` before intent matching. |
 | | | |
