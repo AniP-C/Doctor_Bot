@@ -1,0 +1,28 @@
+"""Application settings, loaded from environment / .env.
+
+Everything provider-specific is keyed by CHANNEL_PROVIDER so the adapter
+factory can pick the right implementation. Today: twilio. Later: meta.
+"""
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Which channel adapter to use: "twilio" now, "meta" for v1.
+    channel_provider: str = "twilio"
+
+    # --- Twilio (POC) ---
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    # Sandbox default. Replace with your registered sender for the live pilot.
+    twilio_whatsapp_from: str = "whatsapp:+14155238886"
+
+    # Verify inbound webhooks are genuinely from Twilio. Keep ON in production.
+    validate_twilio_signature: bool = True
+    # The public URL Twilio calls (e.g. your ngrok https URL, no trailing path).
+    # Needed so signature validation uses the exact URL Twilio signed.
+    public_base_url: str = ""
+
+
+settings = Settings()
