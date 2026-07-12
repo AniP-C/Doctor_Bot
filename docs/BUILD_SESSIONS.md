@@ -31,7 +31,7 @@
 | # | Session | Depends on | Size | Status |
 |---|---|---|---|---|
 | 0 | Repo bootstrap & channel adapter | — | M | ✅ Done |
-| 1 | Persistence foundations (tenants, consent, audit) | 0 | M | ⬜ |
+| 1 | Persistence foundations (tenants, consent, audit) | 0 | M | ✅ Done |
 | 2 | Source-tracked entry & patient identity | 1 | S | ⬜ |
 | 3 | Conversation state machine & menu router | 2 | M | ⬜ |
 | 4 | Clinic profile & static Q&A | 3 | S | ⬜ |
@@ -341,4 +341,5 @@ _Append a line each time a session completes — date, what changed, anything th
 | Date | Session | Notes |
 |---|---|---|
 | | 0 | Walking skeleton built in chat: adapter + echo + tests. |
+| 2026-07-13 | 1 | SQLAlchemy+Alembic; Clinic/Patient/ConsentRecord/AuditLogEntry; RLS in migration 0001 (fail-closed GUC pattern, `clinics` registry exempt — see docs/architecture.md); repositories; docker-compose (PG16+Redis7). Tests green on SQLite; RLS tests gated on `TEST_POSTGRES_URL` (no Docker on dev machine — run them once Postgres is reachable). Next session: use `tenant_session()` + `repositories.*`, emit `patient_created`/`consent_granted` audit events. |
 | | | |

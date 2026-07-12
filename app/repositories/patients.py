@@ -1,0 +1,52 @@
+"""Patient access, always clinic-scoped."""
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Patient
+
+
+def create_patient(
+    session: Session,
+    *,
+    clinic_id: uuid.UUID,
+    phone_e164: str,
+    name: str | None = None,
+    preferred_language: str | None = None,
+    source: str | None = None,
+    campaign: str | None = None,
+) -> Patient:
+    patient = Patient(
+        clinic_id=clinic_id,
+        phone_e164=phone_e164,
+        name=name,
+        preferred_language=preferred_language,
+        source=source,
+        campaign=campaign,
+    )
+    session.add(patient)
+    session.flush()
+    return patient
+
+
+def get_patient(
+    session: Session, *, clinic_id: uuid.UUID, patient_id: uuid.UUID
+) -> Patient | None:
+    return session.execute(
+        select(Patient).where(
+            Patient.clinic_id == clinic_id, Patient.id == patient_id
+        )
+    ).scalar_one_or_none()
+
+
+def get_patient_by_phone(
+    session: Session, *, clinic_id: uuid.UUID, phone_e164: str
+) -> Patient | None:
+    """The returning-patient lookup (Session 2): same phone at another clinic
+    is a different Patient row, so clinic_id is part of the key."""
+    return session.execute(
+        select(Patient).where(
+            Patient.clinic_id == clinic_id, Patient.phone_e164 == phone_e164
+        )
+    ).scalar_one_or_none()

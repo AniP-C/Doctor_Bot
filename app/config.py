@@ -24,5 +24,11 @@ class Settings(BaseSettings):
     # Needed so signature validation uses the exact URL Twilio signed.
     public_base_url: str = ""
 
+    # --- Persistence (Session 1) ---
+    # Defaults match docker-compose.yml for local dev. Real deployments set
+    # DATABASE_URL/REDIS_URL from a secrets manager, never from the repo.
+    database_url: str = "postgresql+psycopg://clinic:clinic@localhost:5432/clinic_bot"
+    redis_url: str = "redis://localhost:6379/0"
+
 
 settings = Settings()

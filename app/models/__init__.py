@@ -1,0 +1,17 @@
+"""Import every model here so Base.metadata is complete wherever it's used
+(Alembic autogenerate, tests, create_all). New models must be added here.
+"""
+from app.models.audit import AuditLogEntry
+from app.models.base import Base
+from app.models.clinic import Clinic
+from app.models.consent import CONSENT_TYPES, ConsentRecord
+from app.models.patient import Patient
+
+__all__ = [
+    "AuditLogEntry",
+    "Base",
+    "CONSENT_TYPES",
+    "Clinic",
+    "ConsentRecord",
+    "Patient",
+]

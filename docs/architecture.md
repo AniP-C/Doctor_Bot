@@ -1,0 +1,171 @@
+# Architecture
+
+> Living document (see master plan §5). Updated per session as the system
+> grows. Current as of **Session 1** (persistence foundations).
+
+## System overview
+
+```
+WhatsApp (patient)
+   │
+   ▼
+Twilio / Meta  ──webhook──►  FastAPI (app/main.py)
+                                │  channel adapter normalizes payloads
+                                ▼
+                        app/channels/*  ◄── the provider boundary
+                                │  InboundMessage / OutboundMessage only
+                                ▼
+                        app/handlers/*  (business logic; Session 3+: FSM + router)
+                                │
+                                ▼
+                        app/repositories/*  (the only place queries live)
+                                │
+                                ▼
+                        PostgreSQL (tenants, patients, consent, audit)
+                        Redis      (conversation state, queues — Session 3/7)
+```
+
+Two hard boundaries, both established early on purpose:
+
+1. **Channel boundary** (`app/channels/base.py`): nothing outside
+   `app/channels/` imports Twilio or Meta types. Swapping providers is a
+   config + adapter change (proven in Session 14).
+2. **Repository boundary** (`app/repositories/`): handlers never write
+   inline SQL/ORM queries. Every repository function takes the `Session`
+   first and requires an explicit `clinic_id` for tenant data.
+
+## Data model (Session 1)
+
+All ids are UUIDs generated **client-side** (`uuid4`) — the RLS pattern below
+needs to know a new clinic's id *before* the first INSERT. `created_at`
+columns are set by the database (`server_default=now()`).
+
+| Table | Purpose | Notable columns / constraints |
+|---|---|---|
+| `clinics` | Tenant registry | `whatsapp_number` **unique** (one dedicated number per clinic — guardrail #7); `timezone` |
+| `patients` | Patient per clinic | FK `clinic_id`; **unique (`clinic_id`, `phone_e164`)** — the same human at two clinics is two rows; first-touch `source`/`campaign` (written once, Session 2) |
+| `consent_records` | Logged, timestamped consent (guardrail #2) | `consent_type` ∈ {`service`,`marketing`} (VARCHAR + CHECK, validated in Python too); active = `revoked_at IS NULL`; `raw_context` records what triggered the grant |
+| `audit_log_entries` | **Append-only** DPDP audit trail | `event_type` (indexed), JSON `payload` (JSONB on Postgres); index (`clinic_id`,`created_at`) |
+
+**Audit `event_type` registry** — every session that introduces an event adds
+it here (Session 15 reviews completeness):
+
+| Event | Introduced | Emitted when |
+|---|---|---|
+| `patient_created` | Session 2 (schema ready since 1) | First contact creates a patient |
+| `consent_granted` | Session 2 (helper since 1) | `record_consent()` on first contact |
+
+**Audit payload rule:** event *facts* only (ids, types, statuses). Never
+clinical content, never message bodies containing health data, never secrets.
+
+## Tenant isolation
+
+Isolation is enforced **twice** — belt and braces:
+
+**Layer 1 — code:** every repository query filters by `clinic_id` explicitly.
+This is what SQLite unit tests exercise.
+
+**Layer 2 — Postgres row-level security (RLS):** migration `0001` enables, on
+every patient-data table (`patients`, `consent_records`, `audit_log_entries`):
+
+```sql
+ALTER TABLE <t> ENABLE ROW LEVEL SECURITY;
+ALTER TABLE <t> FORCE ROW LEVEL SECURITY;   -- binds the table owner too
+CREATE POLICY tenant_isolation ON <t>
+  USING      (clinic_id = current_setting('app.current_clinic_id', true)::uuid)
+  WITH CHECK (clinic_id = current_setting('app.current_clinic_id', true)::uuid);
+```
+
+### The session-variable pattern
+
+The active tenant is a Postgres session variable (GUC),
+**`app.current_clinic_id`**, set per transaction:
+
+```sql
+SELECT set_config('app.current_clinic_id', '<clinic uuid>', true);
+--                                                          ^^^^ is_local:
+--                        variable evaporates at COMMIT/ROLLBACK
+```
+
+Because `is_local=true` makes the setting *transaction-scoped*, it must be
+re-applied on every new transaction. `app/db.py` does this with a SQLAlchemy
+`after_begin` session listener:
+
+```python
+with tenant_session(clinic.id) as session:   # app/db.py
+    # every transaction this session opens re-sets the GUC first;
+    # all repository calls inside are tenant-scoped at the DB level
+    ...
+```
+
+Handlers do **all work for one inbound message / one job inside one
+`tenant_session(clinic_id)`**. The webhook resolves the tenant first
+(`clinics.get_clinic_by_whatsapp_number(...)` on the inbound `To` number),
+then opens the tenant session.
+
+### Why this fails closed
+
+The policies use the two-argument `current_setting(name, missing_ok := true)`,
+which returns `NULL` when the variable is unset. `clinic_id = NULL` is never
+true, so **a session that forgot to set the tenant sees zero rows and can
+write zero rows** — a bug degrades to "nothing", not "everything".
+
+### Deliberate exception: `clinics`
+
+The `clinics` table is the tenant *registry*, not tenant data: it holds no
+patient information, and the webhook must read it **before** any tenant
+context exists (to answer "which clinic owns this inbound number?"). RLS on
+it would be a chicken-and-egg block, so it is intentionally outside RLS.
+Every table that touches a patient is inside.
+
+### Caveats (deployment requirements, not code)
+
+- **Superusers and roles with `BYPASSRLS` skip RLS entirely.** The app's DB
+  role must be an ordinary role. `FORCE ROW LEVEL SECURITY` is set so even
+  the table *owner* is bound (dev convenience ≠ escape hatch).
+- Production hardening (Session 15 checks this): app role gets only
+  `INSERT/SELECT` on `audit_log_entries` — no `UPDATE/DELETE` grants — making
+  append-only a database guarantee, not just an application one.
+
+### How it's tested
+
+- SQLite unit tests (`tests/test_persistence.py`) cover migrations,
+  round-trips, and repository-layer scoping. SQLite has no RLS, so those
+  tests prove Layer 1.
+- `TestPostgresRLS` proves Layer 2 with **unfiltered** queries: set
+  `TEST_POSTGRES_URL` to a **throwaway** Postgres DB and run pytest —
+  e.g. `TEST_POSTGRES_URL=postgresql+psycopg://clinic:clinic@localhost:5432/clinic_bot`
+  against the docker-compose DB. Skipped when unset.
+
+## Append-only audit log
+
+Three layers, weakest to strongest:
+
+1. `app/repositories/audit.py` exposes `log_event()` and reads — no
+   update/delete functions exist to call.
+2. ORM mapper events on `AuditLogEntry` raise `RuntimeError` on any
+   update/delete flush (`app/models/audit.py`).
+3. Production Postgres grants: app role gets `INSERT`/`SELECT` only
+   (see caveats above; deployment concern, verified in Session 15).
+
+## Local development
+
+```bash
+docker compose up -d          # Postgres 16 + Redis 7 (dev credentials)
+pip install -r requirements.txt
+alembic upgrade head          # uses DATABASE_URL (defaults to the compose DB)
+pytest                        # unit tests run on SQLite, no services needed
+uvicorn app.main:app --reload --port 8000
+```
+
+Migration URL resolution (`alembic/env.py`): programmatic override on the
+Alembic `Config` (tests) → else `DATABASE_URL` env / `.env` via app settings.
+
+## Decisions (mini-ADRs)
+
+| Decision | Why | Revisit when |
+|---|---|---|
+| **Sync SQLAlchemy** (not async engine) | Handler DB work is small per message; Celery workers (Session 7) are sync anyway; halves the plumbing complexity | Webhook latency shows DB waits dominating |
+| **SQLite for unit tests, Postgres-gated RLS tests** | Tests run anywhere with zero services (this machine has no Docker); the migration chain is dialect-aware, and RLS assertions run against real Postgres via `TEST_POSTGRES_URL` | CI gets a Postgres service — then RLS tests run on every push |
+| **Portable enum (`VARCHAR + CHECK`) for `consent_type`** | Native PG enums make adding a value an `ALTER TYPE` migration; CHECK keeps SQLite parity | Never, realistically |
+| **Client-side UUID generation** | Tenant id must be known before the INSERT to set the RLS variable; also simplifies cross-table writes in one flush | — |

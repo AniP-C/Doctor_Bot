@@ -9,19 +9,39 @@ adapter so migrating to Meta Cloud API later is a config swap, not a rewrite.
 ```
 app/
   config.py                 # settings from env
+  db.py                     # engine/session + tenant_session() RLS scoping
   channels/
     base.py                 # MessagingChannel interface + InboundMessage/OutboundMessage  <-- the boundary
     twilio_channel.py       # Twilio implementation
     factory.py              # picks the adapter from CHANNEL_PROVIDER
   handlers/
     echo.py                 # slice-1 logic (echo) — replace with the menu router next
+  models/                   # Clinic, Patient, ConsentRecord, AuditLogEntry
+  repositories/             # the only place queries live (always clinic-scoped)
   main.py                   # FastAPI app + /webhook/twilio route
+alembic/                    # migrations (0001 = tables + row-level security)
+docs/                       # living docs: build sessions, master plan, architecture
 tests/
   test_twilio_channel.py    # tests the adapter's parsing boundary
+  test_persistence.py       # migrations, scoped round-trips, append-only audit, RLS
 ```
 
-The rule: nothing outside `channels/` imports Twilio. Handlers only touch
-`MessagingChannel`, `InboundMessage`, `OutboundMessage`.
+Two rules: nothing outside `channels/` imports Twilio (handlers only touch
+`MessagingChannel`, `InboundMessage`, `OutboundMessage`), and nothing outside
+`repositories/` writes queries.
+
+## Database & migrations
+
+```bash
+docker compose up -d       # Postgres 16 + Redis 7 for local dev
+alembic upgrade head       # apply migrations (uses DATABASE_URL, defaults to compose DB)
+```
+
+Tenant isolation is enforced in code (clinic-scoped repositories) **and** by
+Postgres row-level security — the pattern is documented in
+[docs/architecture.md](docs/architecture.md). Unit tests run on SQLite (no
+services needed); set `TEST_POSTGRES_URL` to a throwaway Postgres DB to also
+run the RLS enforcement tests.
 
 ## Setup
 
