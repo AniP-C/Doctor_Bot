@@ -20,10 +20,9 @@ MENU_TEXT = (
 )
 
 # Stub replies, distinct per item so routing is observable. Replaced by real
-# handlers in: 1 → Session 6, 4 → Session 8, 5 → Session 10.
-# (2 and 3 became real in Session 4 — see app/handlers/clinic_info.py.)
+# handlers in: 4 → Session 8, 5 → Session 10.
+# (2/3 became real in Session 4, 1 in Session 6.)
 STUB_REPLIES = {
-    "1": "Appointment booking is coming soon — reception can book you in the meantime.",
     "4": "Medicine reminders are coming soon.",
     "5": "Report status checks are coming soon.",
 }

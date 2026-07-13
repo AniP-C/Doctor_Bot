@@ -48,6 +48,7 @@ columns are set by the database (`server_default=now()`).
 | `audit_log_entries` | **Append-only** DPDP audit trail | `event_type` (indexed), JSON `payload` (JSONB on Postgres); index (`clinic_id`,`created_at`) |
 | `clinic_profiles` | Patient-visible clinic facts (Session 4) | PK = `clinic_id` (1:1 with clinic); `timings` JSON (per-weekday `[open, close]` ranges — split shifts supported), `address`, `services` JSON. Operator-entered via `scripts/set_clinic_profile.py`, served verbatim — **never AI-generated**. Under RLS (migration 0002) |
 | `unmatched_messages` | Intent-miss review queue (Session 5) | Token-stripped free text the classifier couldn't route + provider message id. Deliberately NOT audit entries: raw patient text must be retention-managed/deletable (Session 15 sets the schedule); the audit log is immutable and body-free. Under RLS (migration 0003) |
+| `appointments` | Bookings (Session 6) | `slot_start`/`slot_end` UTC (display in `Clinic.timezone`); status `booked`/`rescheduled`/`cancelled`/`completed` — reschedules update the row, one active appointment per patient (POC model). Slots computed from `clinic_profiles.timings` (`app/scheduling/slots.py`), no calendar sync yet (Phase 3). Under RLS (migration 0004) |
 
 **Audit `event_type` registry** — every session that introduces an event adds
 it here (Session 15 reviews completeness):
@@ -166,7 +167,10 @@ Backends, chosen by `CONVERSATION_STORE`:
 
 States so far: `main_menu` (digits 1–6 dispatch; `help` re-shows the menu;
 unmatched → fallback text, which is where Session 5's intent classifier
-plugs in) and `awaiting_reception_message` (two-step reception handoff).
+plugs in), `awaiting_reception_message` (two-step reception handoff), and
+the Session-6 booking flow: `booking_pick_slot` → `booking_confirm` (with
+an availability re-check at confirm — losing the race re-offers fresh
+slots) and `booking_manage` (reschedule/cancel an existing appointment).
 Unknown state values self-heal to the menu, so old states can't strand a
 patient after a deploy.
 

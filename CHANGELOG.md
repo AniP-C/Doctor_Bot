@@ -3,6 +3,11 @@
 One line per completed build session (see docs/BUILD_SESSIONS.md §4 for the
 detailed session log).
 
+- **2026-07-13 — Session 6: appointment booking & reschedule.** Slots
+  generated from the clinic's hours (30-min, split-shift aware, UTC-stored,
+  clinic-tz display); numbered pick → confirm → booked with audit trail;
+  reschedule/cancel of the existing appointment; confirm-time availability
+  re-check handles races; migration 0004.
 - **2026-07-13 — Session 5: free-text intent fallback (rule-based v1).**
   `IntentClassifier` seam + `RuleBasedClassifier` (prioritized keyword
   regexes, zero LLM): free-text timings/address/services questions answer

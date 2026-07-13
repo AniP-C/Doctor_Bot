@@ -8,6 +8,7 @@ Rules for every repository function:
 - flush(), don't commit(): the unit of work commits once, at the end.
 """
 from app.repositories import (
+    appointments,
     audit,
     clinic_profiles,
     clinics,
@@ -17,6 +18,7 @@ from app.repositories import (
 )
 
 __all__ = [
+    "appointments",
     "audit",
     "clinic_profiles",
     "clinics",

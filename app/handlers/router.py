@@ -1,5 +1,5 @@
-"""Session 3: conversation state machine + menu router — the webhook's
-single entry point into business logic.
+"""Conversation state machine + menu router — the webhook's single entry
+point into business logic (Session 3; booking states added in Session 6).
 
 Per inbound message:
 1. Parse/strip the [ref:…] token, resolve the tenant (Session 2 pieces).
@@ -11,12 +11,14 @@ Per inbound message:
 States:
 - (none/expired)               → greet + main menu        → main_menu
 - main_menu                    → digit/word dispatches; 'help' re-shows the
-                                 menu; anything else → fallback text
+                                 menu; free text → intent classifier
+                                 (Session 5); misses → fallback + review log
 - awaiting_reception_message   → acknowledge + audit the handoff → main_menu
-  (two-step flow — proves state survives across separate messages)
+- booking_pick_slot /
+  booking_confirm /
+  booking_manage               → appointment flow, owned by handlers/booking.py
 
-Items 1–5 are stubbed until Sessions 4–10 fill them in. Free-text intent
-matching (Session 5) plugs into the fallback branch.
+Unknown/stale states self-heal to the menu.
 """
 import logging
 
@@ -25,16 +27,24 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.channels.base import InboundMessage, MessagingChannel, OutboundMessage
 from app.conversation import ConversationState, ConversationStore, get_conversation_store
 from app.db import get_session_factory, tenant_session
-from app.handlers import clinic_info, menu
+from app.handlers import booking, clinic_info, menu
 from app.handlers.identity import ensure_patient
 from app.handlers.source_token import parse_source_token
 from app.intent import Intent, get_intent_classifier
+from app.models import Clinic, Patient
 from app.repositories import audit, clinic_profiles, clinics, unmatched_messages
 
 logger = logging.getLogger(__name__)
 
 MAIN_MENU = "main_menu"
 AWAITING_RECEPTION_MESSAGE = "awaiting_reception_message"
+
+# Multi-step flows own their states; the router only dispatches.
+_BOOKING_STATES = {
+    booking.BOOKING_PICK_SLOT: booking.handle_pick_slot,
+    booking.BOOKING_CONFIRM: booking.handle_confirm,
+    booking.BOOKING_MANAGE: booking.handle_manage,
+}
 
 
 def handle_message(
@@ -58,19 +68,16 @@ def handle_message(
             msg.message_id,
         )
         return
-    clinic_id, clinic_name = clinic.id, clinic.name
 
-    with tenant_session(clinic_id, session_factory=factory) as session:
+    with tenant_session(clinic.id, session_factory=factory) as session:
         patient, is_new = ensure_patient(
-            session, clinic_id=clinic_id, msg=msg, token=token
+            session, clinic_id=clinic.id, msg=msg, token=token
         )
-        current = store.get(clinic_id, msg.sender)
+        current = store.get(clinic.id, msg.sender)
         reply, next_state = _route(
             session=session,
-            clinic_id=clinic_id,
-            clinic_name=clinic_name,
-            patient_id=patient.id,
-            patient_name=patient.name,
+            clinic=clinic,
+            patient=patient,
             is_new=is_new,
             current=current,
             text=token.cleaned_text,
@@ -78,31 +85,34 @@ def handle_message(
         )
 
     # Unit of work committed (consent/audit on record) — now the outside world.
-    store.set(clinic_id, msg.sender, next_state)
+    store.set(clinic.id, msg.sender, next_state)
     channel.send(OutboundMessage(to=msg.sender, text=reply))
 
 
 def _route(
     *,
     session: Session,
-    clinic_id,
-    clinic_name: str,
-    patient_id,
-    patient_name: str | None,
+    clinic: Clinic,
+    patient: Patient,
     is_new: bool,
     current: ConversationState | None,
     text: str,
     msg: InboundMessage,
 ) -> tuple[str, ConversationState]:
-    """Pure-ish FSM step: (current state, input) → (reply, next state).
-    May log audit events on the open tenant session."""
+    """FSM step: (current state, input) → (reply, next state). May write
+    (audit, appointments, …) on the open tenant session."""
     # First contact, or state expired (48h TTL): greet and (re)show the menu.
     # The message text itself is NOT treated as a menu choice here — the
     # patient wasn't looking at a menu when they typed it.
     if is_new or current is None:
         return (
-            menu.greeting(clinic_name, is_new=is_new, patient_name=patient_name),
+            menu.greeting(clinic.name, is_new=is_new, patient_name=patient.name),
             ConversationState(MAIN_MENU),
+        )
+
+    if current.state in _BOOKING_STATES:
+        return _BOOKING_STATES[current.state](
+            session, clinic, patient, text, current.context
         )
 
     if current.state == AWAITING_RECEPTION_MESSAGE:
@@ -111,8 +121,8 @@ def _route(
         # WhatsApp thread; a proper relay/inbox is a later session.
         audit.log_event(
             session,
-            clinic_id=clinic_id,
-            patient_id=patient_id,
+            clinic_id=clinic.id,
+            patient_id=patient.id,
             event_type="reception_handoff_requested",
             payload={"message_id": msg.message_id},
         )
@@ -125,6 +135,8 @@ def _route(
                 ConversationState(MAIN_MENU),
             )
         choice = menu.match_choice(text)
+        if choice == "1":
+            return booking.start(session, clinic, patient)
         if choice == "6":
             return menu.RECEPTION_PROMPT, ConversationState(AWAITING_RECEPTION_MESSAGE)
         if choice in ("2", "3"):
@@ -132,7 +144,7 @@ def _route(
             # entered, never AI-generated), read on the open tenant session.
             item = "timings" if choice == "2" else "services"
             return (
-                _profile_reply(session, clinic_id, clinic_name, item),
+                _profile_reply(session, clinic, item),
                 ConversationState(MAIN_MENU),
             )
         if choice is not None:
@@ -142,15 +154,9 @@ def _route(
         # (no LLM in the chat path; v2 swaps the classifier, not the router).
         intent = get_intent_classifier().classify(text)
         if intent is Intent.TIMINGS:
-            return (
-                _profile_reply(session, clinic_id, clinic_name, "timings"),
-                ConversationState(MAIN_MENU),
-            )
+            return _profile_reply(session, clinic, "timings"), ConversationState(MAIN_MENU)
         if intent is Intent.SERVICES:
-            return (
-                _profile_reply(session, clinic_id, clinic_name, "services"),
-                ConversationState(MAIN_MENU),
-            )
+            return _profile_reply(session, clinic, "services"), ConversationState(MAIN_MENU)
         if intent is Intent.RECEPTION:
             return menu.RECEPTION_PROMPT, ConversationState(AWAITING_RECEPTION_MESSAGE)
         if intent is Intent.GREETING:
@@ -166,8 +172,8 @@ def _route(
         if text:
             unmatched_messages.log_unmatched(
                 session,
-                clinic_id=clinic_id,
-                patient_id=patient_id,
+                clinic_id=clinic.id,
+                patient_id=patient.id,
                 text=text,
                 message_id=msg.message_id,
             )
@@ -178,18 +184,18 @@ def _route(
     logger.warning(
         "Unknown conversation state %r for patient %s — resetting to menu",
         current.state,
-        patient_id,
+        patient.id,
     )
     return (
-        menu.greeting(clinic_name, is_new=False, patient_name=patient_name),
+        menu.greeting(clinic.name, is_new=False, patient_name=patient.name),
         ConversationState(MAIN_MENU),
     )
 
 
-def _profile_reply(session: Session, clinic_id, clinic_name: str, item: str) -> str:
+def _profile_reply(session: Session, clinic: Clinic, item: str) -> str:
     """Menu items 2/3 and the TIMINGS/SERVICES intents share one read path —
     the clinic_profiles table, formatted verbatim (never AI-generated)."""
-    profile = clinic_profiles.get_profile(session, clinic_id=clinic_id)
+    profile = clinic_profiles.get_profile(session, clinic_id=clinic.id)
     if item == "timings":
-        return clinic_info.format_timings_reply(clinic_name, profile)
-    return clinic_info.format_services_reply(clinic_name, profile)
+        return clinic_info.format_timings_reply(clinic.name, profile)
+    return clinic_info.format_services_reply(clinic.name, profile)
