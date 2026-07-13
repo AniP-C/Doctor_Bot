@@ -4,6 +4,7 @@
 from app.models.audit import AuditLogEntry
 from app.models.base import Base
 from app.models.clinic import Clinic
+from app.models.clinic_profile import ClinicProfile
 from app.models.consent import CONSENT_TYPES, ConsentRecord
 from app.models.patient import Patient
 
@@ -12,6 +13,7 @@ __all__ = [
     "Base",
     "CONSENT_TYPES",
     "Clinic",
+    "ClinicProfile",
     "ConsentRecord",
     "Patient",
 ]

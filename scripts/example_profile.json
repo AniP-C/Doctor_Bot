@@ -1,0 +1,18 @@
+{
+  "address": "Demo Clinic, 12 MG Road, Indore, Madhya Pradesh 452001",
+  "timings": {
+    "mon": [["09:00", "13:00"], ["17:00", "20:00"]],
+    "tue": [["09:00", "13:00"], ["17:00", "20:00"]],
+    "wed": [["09:00", "13:00"], ["17:00", "20:00"]],
+    "thu": [["09:00", "13:00"], ["17:00", "20:00"]],
+    "fri": [["09:00", "13:00"], ["17:00", "20:00"]],
+    "sat": [["09:00", "14:00"]],
+    "sun": []
+  },
+  "services": [
+    {"name": "General consultation", "description": "walk-in and by appointment"},
+    {"name": "Comprehensive eye checkup", "description": "vision test and screening"},
+    {"name": "Diabetic retinopathy screening"},
+    {"name": "Vaccinations", "description": "flu, tetanus and routine immunisations"}
+  ]
+}

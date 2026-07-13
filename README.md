@@ -19,6 +19,7 @@ app/
     router.py               # entry point: identity → state machine → menu dispatch
     identity.py             # first contact = patient + consent + audit; returning = load
     menu.py                 # numbered main menu + canned strings
+    clinic_info.py          # items 2/3: timings & services from the DB, never AI-generated
     source_token.py         # [ref:source-campaign] attribution parser
   models/                   # Clinic, Patient, ConsentRecord, AuditLogEntry
   repositories/             # the only place queries live (always clinic-scoped)
@@ -27,6 +28,8 @@ alembic/                    # migrations (0001 = tables + row-level security)
 docs/                       # living docs: build sessions, master plan, architecture
 scripts/
   create_clinic.py          # operator CLI: register a clinic (tenant)
+  set_clinic_profile.py     # operator CLI: seed/edit timings, address, services
+  example_profile.json      # profile shape to copy for a real clinic
 tests/
   test_twilio_channel.py    # tests the adapter's parsing boundary
   test_persistence.py       # migrations, scoped round-trips, append-only audit, RLS
@@ -59,7 +62,12 @@ dropped):
 
 ```bash
 python -m scripts.create_clinic --name "Mehra Eye Clinic" --whatsapp-number "+14155238886"
+python -m scripts.set_clinic_profile --whatsapp-number "+14155238886" --profile-json scripts/example_profile.json
 ```
+
+The second command seeds/edits what menu items 2 (timings & address) and
+3 (services) reply with — copy `example_profile.json` and put the clinic's
+real details in. This content is served verbatim, never AI-generated.
 
 ## Setup
 
@@ -113,9 +121,10 @@ patient data always lives in the database.
 
 ## Next slice
 
-Session 4 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)): clinic
-profile (timings/address/services) seeded per clinic, wired to menu items
-2 and 3 — hardcoded per clinic, never AI-generated.
+Session 5 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)): rule-based
+free-text intent fallback — "timings", "address", "services" etc. typed
+outside the menu route to the same Session-4 data; unmatched text is logged
+for review. Deterministic on purpose; no LLM.
 
 ## Sandbox limits to remember
 

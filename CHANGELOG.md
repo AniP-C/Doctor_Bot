@@ -3,6 +3,11 @@
 One line per completed build session (see docs/BUILD_SESSIONS.md §4 for the
 detailed session log).
 
+- **2026-07-13 — Session 4: clinic profile & static Q&A.** `clinic_profiles`
+  table (RLS'd, migration 0002); menu items 2 & 3 answer from the DB with
+  grouped timings (split-shift aware, 12h clock), address, and bulleted
+  services — operator-entered via `scripts/set_clinic_profile.py`
+  (validated, partial edits, patient-visible preview), never AI-generated.
 - **2026-07-13 — Session 3: conversation state machine & menu router.**
   Numbered main menu (plain text, sandbox-safe) with per-item stubs; FSM
   state in a `ConversationStore` (Redis for deployments, in-memory fallback

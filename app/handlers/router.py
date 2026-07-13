@@ -25,10 +25,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.channels.base import InboundMessage, MessagingChannel, OutboundMessage
 from app.conversation import ConversationState, ConversationStore, get_conversation_store
 from app.db import get_session_factory, tenant_session
-from app.handlers import menu
+from app.handlers import clinic_info, menu
 from app.handlers.identity import ensure_patient
 from app.handlers.source_token import parse_source_token
-from app.repositories import audit, clinics
+from app.repositories import audit, clinic_profiles, clinics
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +126,15 @@ def _route(
         choice = menu.match_choice(text)
         if choice == "6":
             return menu.RECEPTION_PROMPT, ConversationState(AWAITING_RECEPTION_MESSAGE)
+        if choice in ("2", "3"):
+            # Session 4: answered from the clinic_profiles table (operator-
+            # entered, never AI-generated), read on the open tenant session.
+            profile = clinic_profiles.get_profile(session, clinic_id=clinic_id)
+            if choice == "2":
+                reply = clinic_info.format_timings_reply(clinic_name, profile)
+            else:
+                reply = clinic_info.format_services_reply(clinic_name, profile)
+            return reply, ConversationState(MAIN_MENU)
         if choice is not None:
             return menu.STUB_REPLIES[choice], ConversationState(MAIN_MENU)
         # Session 5 plugs the free-text intent classifier in right here.

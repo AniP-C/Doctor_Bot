@@ -46,6 +46,7 @@ columns are set by the database (`server_default=now()`).
 | `patients` | Patient per clinic | FK `clinic_id`; **unique (`clinic_id`, `phone_e164`)** — the same human at two clinics is two rows; first-touch `source`/`campaign` (written once, Session 2) |
 | `consent_records` | Logged, timestamped consent (guardrail #2) | `consent_type` ∈ {`service`,`marketing`} (VARCHAR + CHECK, validated in Python too); active = `revoked_at IS NULL`; `raw_context` records what triggered the grant |
 | `audit_log_entries` | **Append-only** DPDP audit trail | `event_type` (indexed), JSON `payload` (JSONB on Postgres); index (`clinic_id`,`created_at`) |
+| `clinic_profiles` | Patient-visible clinic facts (Session 4) | PK = `clinic_id` (1:1 with clinic); `timings` JSON (per-weekday `[open, close]` ranges — split shifts supported), `address`, `services` JSON. Operator-entered via `scripts/set_clinic_profile.py`, served verbatim — **never AI-generated**. Under RLS (migration 0002) |
 
 **Audit `event_type` registry** — every session that introduces an event adds
 it here (Session 15 reviews completeness):
