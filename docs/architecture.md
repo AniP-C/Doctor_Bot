@@ -47,6 +47,7 @@ columns are set by the database (`server_default=now()`).
 | `consent_records` | Logged, timestamped consent (guardrail #2) | `consent_type` ∈ {`service`,`marketing`} (VARCHAR + CHECK, validated in Python too); active = `revoked_at IS NULL`; `raw_context` records what triggered the grant |
 | `audit_log_entries` | **Append-only** DPDP audit trail | `event_type` (indexed), JSON `payload` (JSONB on Postgres); index (`clinic_id`,`created_at`) |
 | `clinic_profiles` | Patient-visible clinic facts (Session 4) | PK = `clinic_id` (1:1 with clinic); `timings` JSON (per-weekday `[open, close]` ranges — split shifts supported), `address`, `services` JSON. Operator-entered via `scripts/set_clinic_profile.py`, served verbatim — **never AI-generated**. Under RLS (migration 0002) |
+| `unmatched_messages` | Intent-miss review queue (Session 5) | Token-stripped free text the classifier couldn't route + provider message id. Deliberately NOT audit entries: raw patient text must be retention-managed/deletable (Session 15 sets the schedule); the audit log is immutable and body-free. Under RLS (migration 0003) |
 
 **Audit `event_type` registry** — every session that introduces an event adds
 it here (Session 15 reviews completeness):
@@ -169,6 +170,24 @@ plugs in) and `awaiting_reception_message` (two-step reception handoff).
 Unknown state values self-heal to the menu, so old states can't strand a
 patient after a deploy.
 
+## Free-text intent (Session 5)
+
+The router's fallback branch consults an `IntentClassifier`
+(`app/intent/`) — the same seam pattern as the channel adapter, so the v2
+LLM classifier is a factory swap, not a router change. v1 is
+`RuleBasedClassifier`: prioritized keyword/regex tables, checked
+most-action-specific first (RECEPTION → TIMINGS → SERVICES → THANKS →
+GREETING, with GREETING matching whole-message greetings only, so
+"hi, what are your timings?" routes to timings). **No LLM anywhere in the
+chat path** — deterministic, free, instant, and safe for a health product;
+any future LLM sits behind the guarded AI service boundary per the master
+plan.
+
+TIMINGS/SERVICES intents reuse the exact menu-item-2/3 read path
+(`router._profile_reply`); RECEPTION enters the same two-step handoff as
+menu item 6. Misses are written to `unmatched_messages` — the review queue
+that tunes the rules and later becomes the v2 evaluation set.
+
 ## Append-only audit log
 
 Three layers, weakest to strongest:
@@ -202,3 +221,5 @@ Alembic `Config` (tests) → else `DATABASE_URL` env / `.env` via app settings.
 | **Portable enum (`VARCHAR + CHECK`) for `consent_type`** | Native PG enums make adding a value an `ALTER TYPE` migration; CHECK keeps SQLite parity | Never, realistically |
 | **Client-side UUID generation** | Tenant id must be known before the INSERT to set the RLS variable; also simplifies cross-table writes in one flush | — |
 | **Conversation store behind an interface, Redis default + in-memory fallback** | Dev machine has no Redis; the seam keeps prod semantics (TTL, clinic-scoped keys) testable via fakeredis and swappable by env var | Multi-worker deployment: `memory` must never be used there |
+| **Unmatched text in its own table, not the audit log** | Raw patient text may mention health matters → must be deletable under a retention schedule; the audit log is immutable and never holds bodies | Session 15 sets the retention schedule |
+| **First message after state expiry greets + shows menu (not classified)** | The patient wasn't looking at a menu when they typed; greeting keeps context. They can re-ask — and from `main_menu`, free text IS classified | If review-queue data shows many first-message questions, classify on the no-state path too |

@@ -15,6 +15,7 @@ app/
     twilio_channel.py       # Twilio implementation
     factory.py              # picks the adapter from CHANNEL_PROVIDER
   conversation/             # FSM state store: Redis (prod) / in-memory (dev), 48h TTL
+  intent/                   # IntentClassifier seam; v1 = rule-based, no LLM in chat path
   handlers/
     router.py               # entry point: identity → state machine → menu dispatch
     identity.py             # first contact = patient + consent + audit; returning = load
@@ -37,6 +38,7 @@ tests/
   test_source_token.py      # [ref:…] parser cases
   test_router.py            # Session 3: menu routing, two-step FSM flow, fallback
   test_conversation_store.py# state store contract (in-memory + fakeredis)
+  test_intent.py            # Session 5: free-text routing + unmatched review queue
 ```
 
 Two rules: nothing outside `channels/` imports Twilio (handlers only touch
@@ -121,10 +123,9 @@ patient data always lives in the database.
 
 ## Next slice
 
-Session 5 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)): rule-based
-free-text intent fallback — "timings", "address", "services" etc. typed
-outside the menu route to the same Session-4 data; unmatched text is logged
-for review. Deterministic on purpose; no LLM.
+Session 6 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)):
+appointment booking & reschedule — multi-step FSM flow, slots generated
+from the clinic profile's hours, every booking/reschedule/cancel audited.
 
 ## Sandbox limits to remember
 

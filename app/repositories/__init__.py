@@ -7,6 +7,20 @@ Rules for every repository function:
   even though Postgres RLS also enforces it. Belt and braces.
 - flush(), don't commit(): the unit of work commits once, at the end.
 """
-from app.repositories import audit, clinic_profiles, clinics, consents, patients
+from app.repositories import (
+    audit,
+    clinic_profiles,
+    clinics,
+    consents,
+    patients,
+    unmatched_messages,
+)
 
-__all__ = ["audit", "clinic_profiles", "clinics", "consents", "patients"]
+__all__ = [
+    "audit",
+    "clinic_profiles",
+    "clinics",
+    "consents",
+    "patients",
+    "unmatched_messages",
+]

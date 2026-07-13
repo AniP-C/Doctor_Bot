@@ -28,7 +28,8 @@ from app.db import get_session_factory, tenant_session
 from app.handlers import clinic_info, menu
 from app.handlers.identity import ensure_patient
 from app.handlers.source_token import parse_source_token
-from app.repositories import audit, clinic_profiles, clinics
+from app.intent import Intent, get_intent_classifier
+from app.repositories import audit, clinic_profiles, clinics, unmatched_messages
 
 logger = logging.getLogger(__name__)
 
@@ -129,15 +130,47 @@ def _route(
         if choice in ("2", "3"):
             # Session 4: answered from the clinic_profiles table (operator-
             # entered, never AI-generated), read on the open tenant session.
-            profile = clinic_profiles.get_profile(session, clinic_id=clinic_id)
-            if choice == "2":
-                reply = clinic_info.format_timings_reply(clinic_name, profile)
-            else:
-                reply = clinic_info.format_services_reply(clinic_name, profile)
-            return reply, ConversationState(MAIN_MENU)
+            item = "timings" if choice == "2" else "services"
+            return (
+                _profile_reply(session, clinic_id, clinic_name, item),
+                ConversationState(MAIN_MENU),
+            )
         if choice is not None:
             return menu.STUB_REPLIES[choice], ConversationState(MAIN_MENU)
-        # Session 5 plugs the free-text intent classifier in right here.
+
+        # Session 5: free-text intent fallback — deterministic rules only
+        # (no LLM in the chat path; v2 swaps the classifier, not the router).
+        intent = get_intent_classifier().classify(text)
+        if intent is Intent.TIMINGS:
+            return (
+                _profile_reply(session, clinic_id, clinic_name, "timings"),
+                ConversationState(MAIN_MENU),
+            )
+        if intent is Intent.SERVICES:
+            return (
+                _profile_reply(session, clinic_id, clinic_name, "services"),
+                ConversationState(MAIN_MENU),
+            )
+        if intent is Intent.RECEPTION:
+            return menu.RECEPTION_PROMPT, ConversationState(AWAITING_RECEPTION_MESSAGE)
+        if intent is Intent.GREETING:
+            return (
+                "What would you like to do?\n" + menu.MENU_TEXT,
+                ConversationState(MAIN_MENU),
+            )
+        if intent is Intent.THANKS:
+            return menu.THANKS_REPLY, ConversationState(MAIN_MENU)
+
+        # Truly unmatched: log it (the review queue that tunes the rules and
+        # feeds the v2 LLM classifier), then point back at the menu.
+        if text:
+            unmatched_messages.log_unmatched(
+                session,
+                clinic_id=clinic_id,
+                patient_id=patient_id,
+                text=text,
+                message_id=msg.message_id,
+            )
         return menu.FALLBACK_TEXT, ConversationState(MAIN_MENU)
 
     # Unknown/corrupt state (e.g. a state removed by a later deploy):
@@ -151,3 +184,12 @@ def _route(
         menu.greeting(clinic_name, is_new=False, patient_name=patient_name),
         ConversationState(MAIN_MENU),
     )
+
+
+def _profile_reply(session: Session, clinic_id, clinic_name: str, item: str) -> str:
+    """Menu items 2/3 and the TIMINGS/SERVICES intents share one read path —
+    the clinic_profiles table, formatted verbatim (never AI-generated)."""
+    profile = clinic_profiles.get_profile(session, clinic_id=clinic_id)
+    if item == "timings":
+        return clinic_info.format_timings_reply(clinic_name, profile)
+    return clinic_info.format_services_reply(clinic_name, profile)

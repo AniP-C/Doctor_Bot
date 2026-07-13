@@ -3,6 +3,12 @@
 One line per completed build session (see docs/BUILD_SESSIONS.md §4 for the
 detailed session log).
 
+- **2026-07-13 — Session 5: free-text intent fallback (rule-based v1).**
+  `IntentClassifier` seam + `RuleBasedClassifier` (prioritized keyword
+  regexes, zero LLM): free-text timings/address/services questions answer
+  from the Session-4 data, "reception"/"talk to a person" enters the
+  handoff flow, greetings/thanks get polite replies; unmatched text lands
+  in the RLS'd `unmatched_messages` review queue (migration 0003).
 - **2026-07-13 — Session 4: clinic profile & static Q&A.** `clinic_profiles`
   table (RLS'd, migration 0002); menu items 2 & 3 answer from the DB with
   grouped timings (split-shift aware, 12h clock), address, and bulleted

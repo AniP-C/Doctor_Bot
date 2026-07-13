@@ -36,8 +36,12 @@ RECEPTION_ACK = (
 )
 
 FALLBACK_TEXT = (
-    "Sorry, I didn't get that — reply with a number from the menu, "
-    "or type 'help'."
+    "Sorry, I couldn't find that — reply with a number from the menu, "
+    "type 'help' to see it again, or type 'reception' to talk to a person."
+)
+
+THANKS_REPLY = (
+    "You're welcome — take care! Type 'help' anytime to see the menu."
 )
 
 # Tolerate spelled-out digits and trivial decoration ("1.", " one ").
