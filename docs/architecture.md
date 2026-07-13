@@ -15,7 +15,7 @@ Twilio / Meta  ──webhook──►  FastAPI (app/main.py)
                         app/channels/*  ◄── the provider boundary
                                 │  InboundMessage / OutboundMessage only
                                 ▼
-                        app/handlers/*  (Session 2: identity resolution; Session 3+: FSM + router)
+                        app/handlers/*  (router.py = entry: identity → FSM → menu dispatch)
                                 │
                                 ▼
                         app/repositories/*  (the only place queries live)
@@ -54,6 +54,7 @@ it here (Session 15 reviews completeness):
 |---|---|---|
 | `patient_created` | Session 2 | First contact creates a patient (`app/handlers/identity.py`) |
 | `consent_granted` | Session 2 | `service` consent recorded on first contact (`app/handlers/identity.py`) |
+| `reception_handoff_requested` | Session 3 | Patient completed the "talk to reception" flow (`app/handlers/router.py`). Payload = message id only — bodies never enter the audit log |
 
 **Audit payload rule:** event *facts* only (ids, types, statuses). Never
 clinical content, never message bodies containing health data, never secrets.
@@ -147,6 +148,26 @@ Every table that touches a patient is inside.
   e.g. `TEST_POSTGRES_URL=postgresql+psycopg://clinic:clinic@localhost:5432/clinic_bot`
   against the docker-compose DB. Skipped when unset.
 
+## Conversation state (Session 3)
+
+WhatsApp is stateless per message; multi-step flows keep an explicit FSM
+state per (clinic, phone) in a `ConversationStore` (`app/conversation/`):
+`{"state": "main_menu", "context": {...}}`, TTL `CONVERSATION_TTL_HOURS`
+(default 48h, refreshed on every message). Expired/absent state simply
+re-greets with the menu — state is navigation position, never patient data;
+everything that matters lives in Postgres.
+
+Backends, chosen by `CONVERSATION_STORE`:
+- `redis` (default) — multi-worker safe, the deployment target.
+- `memory` — process-local dict with the same TTL semantics, for dev
+  machines without Redis and for tests. Single worker only.
+
+States so far: `main_menu` (digits 1–6 dispatch; `help` re-shows the menu;
+unmatched → fallback text, which is where Session 5's intent classifier
+plugs in) and `awaiting_reception_message` (two-step reception handoff).
+Unknown state values self-heal to the menu, so old states can't strand a
+patient after a deploy.
+
 ## Append-only audit log
 
 Three layers, weakest to strongest:
@@ -179,3 +200,4 @@ Alembic `Config` (tests) → else `DATABASE_URL` env / `.env` via app settings.
 | **SQLite for unit tests, Postgres-gated RLS tests** | Tests run anywhere with zero services (this machine has no Docker); the migration chain is dialect-aware, and RLS assertions run against real Postgres via `TEST_POSTGRES_URL` | CI gets a Postgres service — then RLS tests run on every push |
 | **Portable enum (`VARCHAR + CHECK`) for `consent_type`** | Native PG enums make adding a value an `ALTER TYPE` migration; CHECK keeps SQLite parity | Never, realistically |
 | **Client-side UUID generation** | Tenant id must be known before the INSERT to set the RLS variable; also simplifies cross-table writes in one flush | — |
+| **Conversation store behind an interface, Redis default + in-memory fallback** | Dev machine has no Redis; the seam keeps prod semantics (TTL, clinic-scoped keys) testable via fakeredis and swappable by env var | Multi-worker deployment: `memory` must never be used there |

@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 
 from app.channels.factory import get_channel
 from app.config import settings
-from app.handlers.identity import handle_message
+from app.handlers.router import handle_message
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("clinic-bot")

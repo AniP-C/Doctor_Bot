@@ -30,5 +30,12 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://clinic:clinic@localhost:5432/clinic_bot"
     redis_url: str = "redis://localhost:6379/0"
 
+    # --- Conversation state (Session 3) ---
+    # "redis" (default; multi-worker safe) or "memory" (single process only —
+    # dev machines without Redis, and unit tests).
+    conversation_store: str = "redis"
+    # Abandoned conversations expire after this long.
+    conversation_ttl_hours: int = 48
+
 
 settings = Settings()

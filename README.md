@@ -14,8 +14,11 @@ app/
     base.py                 # MessagingChannel interface + InboundMessage/OutboundMessage  <-- the boundary
     twilio_channel.py       # Twilio implementation
     factory.py              # picks the adapter from CHANNEL_PROVIDER
+  conversation/             # FSM state store: Redis (prod) / in-memory (dev), 48h TTL
   handlers/
-    identity.py             # Session 2: token parse → identity → consent → ack
+    router.py               # entry point: identity → state machine → menu dispatch
+    identity.py             # first contact = patient + consent + audit; returning = load
+    menu.py                 # numbered main menu + canned strings
     source_token.py         # [ref:source-campaign] attribution parser
   models/                   # Clinic, Patient, ConsentRecord, AuditLogEntry
   repositories/             # the only place queries live (always clinic-scoped)
@@ -29,6 +32,8 @@ tests/
   test_persistence.py       # migrations, scoped round-trips, append-only audit, RLS
   test_identity.py          # Session 2 acceptance flows (FakeChannel, no network)
   test_source_token.py      # [ref:…] parser cases
+  test_router.py            # Session 3: menu routing, two-step FSM flow, fallback
+  test_conversation_store.py# state store contract (in-memory + fakeredis)
 ```
 
 Two rules: nothing outside `channels/` imports Twilio (handlers only touch
@@ -99,12 +104,18 @@ back. That's the loop working.
 pytest
 ```
 
+## Conversation state
+
+Multi-step flows keep their position in a `ConversationStore`
+(`CONVERSATION_STORE=redis` for real deployments, `memory` for a
+single-worker dev run without Redis). Losing state only re-shows the menu —
+patient data always lives in the database.
+
 ## Next slice
 
-Session 3 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)):
-conversation state machine in Redis + a numbered-text main menu replacing
-the Session-2 acknowledgement. Numbered text, not interactive lists — those
-need a registered sender (Track B upgrade).
+Session 4 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)): clinic
+profile (timings/address/services) seeded per clinic, wired to menu items
+2 and 3 — hardcoded per clinic, never AI-generated.
 
 ## Sandbox limits to remember
 

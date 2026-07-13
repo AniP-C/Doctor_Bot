@@ -33,7 +33,7 @@
 | 0 | Repo bootstrap & channel adapter | — | M | ✅ Done |
 | 1 | Persistence foundations (tenants, consent, audit) | 0 | M | ✅ Done |
 | 2 | Source-tracked entry & patient identity | 1 | S | ✅ Done |
-| 3 | Conversation state machine & menu router | 2 | M | ⬜ |
+| 3 | Conversation state machine & menu router | 2 | M | ✅ Done |
 | 4 | Clinic profile & static Q&A | 3 | S | ⬜ |
 | 5 | Free-text intent fallback (rule-based v1) | 3 | S | ⬜ |
 | 6 | Appointment booking & reschedule | 3, 4 | M | ⬜ |
@@ -343,4 +343,5 @@ _Append a line each time a session completes — date, what changed, anything th
 | | 0 | Walking skeleton built in chat: adapter + echo + tests. |
 | 2026-07-13 | 1 | SQLAlchemy+Alembic; Clinic/Patient/ConsentRecord/AuditLogEntry; RLS in migration 0001 (fail-closed GUC pattern, `clinics` registry exempt — see docs/architecture.md); repositories; docker-compose (PG16+Redis7). Tests green on SQLite; RLS tests gated on `TEST_POSTGRES_URL` (no Docker on dev machine — run them once Postgres is reachable). Next session: use `tenant_session()` + `repositories.*`, emit `patient_created`/`consent_granted` audit events. |
 | 2026-07-13 | 2 | `source_token.py` parser + `identity.py` handler replace echo; first contact = patient + `service` consent (raw first message kept as evidence) + audit events, committed BEFORE the ack is sent; repeat contact recognized, first-touch source/campaign never overwritten. Added `InboundMessage.recipient` (inbound `To` → tenant) — **Session 14 note:** Meta adapter must populate it. `scripts/create_clinic.py` seeds the tenant; unmatched recipient numbers are dropped. Session 3: replace the ack with the menu + Redis FSM; reuse `parse_source_token().cleaned_text` before intent matching. |
+| 2026-07-13 | 3 | `app/conversation/` store (Redis impl + in-memory fallback via `CONVERSATION_STORE=memory` — dev machine has no Redis; interactive lists deferred to Track B per spec, numbered text used). `router.py` is now the webhook entry (identity → FSM → dispatch); menu items 1–5 stubbed distinctly, item 6 = two-step reception handoff (audit `reception_handoff_requested`, message id only). Unknown states self-heal to menu. Sessions 4/5/6 replace stubs: items 2/3 read the clinic profile; the fallback branch in `router._route()` is where the `IntentClassifier` plugs in. Dev machine now has `.env` (Twilio creds verified, SQLite DB, sandbox clinic "Demo Clinic" seeded). |
 | | | |

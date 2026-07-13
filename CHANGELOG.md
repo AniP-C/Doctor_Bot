@@ -3,6 +3,12 @@
 One line per completed build session (see docs/BUILD_SESSIONS.md §4 for the
 detailed session log).
 
+- **2026-07-13 — Session 3: conversation state machine & menu router.**
+  Numbered main menu (plain text, sandbox-safe) with per-item stubs; FSM
+  state in a `ConversationStore` (Redis for deployments, in-memory fallback
+  for Redis-less dev), 48h TTL, clinic-scoped keys; two-step reception
+  handoff proves cross-message state; fallback text for unmatched input;
+  unknown states self-heal to the menu.
 - **2026-07-13 — Session 2: source-tracked entry & patient identity.**
   `[ref:source-campaign]` parser (stripped from anything displayed); first
   contact creates the patient with first-touch attribution, records `service`

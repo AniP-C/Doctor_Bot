@@ -1,57 +1,16 @@
-"""Session 2 acceptance tests: source-tracked entry & patient identity.
-
-Uses a FakeChannel (no network) + the migrated-SQLite session_factory from
-conftest — the handler only ever sees the MessagingChannel interface.
+"""Session 2 acceptance criteria, proven through the current entry point
+(the Session-3 router): first contact creates patient + consent + audit
+before any send; returning patients are recognized; tokens never leak into
+replies. Menu/state specifics live in test_router.py.
 """
 import pytest
 from sqlalchemy import func, select
 
-from app.channels.base import InboundMessage, MessagingChannel, OutboundMessage
-from app.handlers.identity import handle_message
+from app.conversation import InMemoryConversationStore
+from app.handlers.router import handle_message
 from app.models import ConsentRecord, Patient
-from app.repositories import audit, clinics, consents, patients
-
-CLINIC_NUMBER = "+14155238886"
-PATIENT_PHONE = "+919812345678"
-
-
-class FakeChannel(MessagingChannel):
-    name = "fake"
-
-    def __init__(self, fail_sends: bool = False):
-        self.sent: list[OutboundMessage] = []
-        self.fail_sends = fail_sends
-
-    def parse_inbound(self, payload: dict) -> InboundMessage:  # pragma: no cover
-        raise NotImplementedError
-
-    def send(self, message: OutboundMessage) -> str:
-        if self.fail_sends:
-            raise RuntimeError("simulated provider outage")
-        self.sent.append(message)
-        return f"FAKE{len(self.sent)}"
-
-
-def _inbound(text: str, *, sender: str = PATIENT_PHONE, recipient: str = CLINIC_NUMBER,
-             message_id: str = "SM1") -> InboundMessage:
-    return InboundMessage(
-        channel="fake",
-        sender=sender,
-        text=text,
-        message_id=message_id,
-        recipient=recipient,
-        raw={"Body": text},
-    )
-
-
-@pytest.fixture()
-def clinic(session_factory):
-    with session_factory() as session:
-        created = clinics.create_clinic(
-            session, name="Mehra Eye Clinic", whatsapp_number=CLINIC_NUMBER
-        )
-        session.commit()
-    return created
+from app.repositories import audit, consents, patients
+from tests.conftest import PATIENT_PHONE, FakeChannel, make_inbound
 
 
 def _patient_count(session_factory) -> int:
@@ -61,10 +20,14 @@ def _patient_count(session_factory) -> int:
 
 def test_first_contact_with_token(session_factory, clinic):
     """Fresh number + `Hi Dr Mehra [ref:qr-reception]` → patient with
-    source=qr, campaign=reception, service consent, audit trail, ack."""
+    source=qr, campaign=reception, service consent, audit trail, greeting."""
     channel = FakeChannel()
-    handle_message(channel, _inbound("Hi Dr Mehra [ref:qr-reception]"),
-                   session_factory=session_factory)
+    handle_message(
+        channel,
+        make_inbound("Hi Dr Mehra [ref:qr-reception]"),
+        session_factory=session_factory,
+        store=InMemoryConversationStore(),
+    )
 
     with session_factory() as session:
         patient = patients.get_patient_by_phone(
@@ -95,12 +58,20 @@ def test_first_contact_with_token(session_factory, clinic):
 
 def test_returning_patient_recognized_not_duplicated(session_factory, clinic):
     channel = FakeChannel()
-    handle_message(channel, _inbound("Hi [ref:qr-reception]", message_id="SM1"),
-                   session_factory=session_factory)
-    # Later message with a DIFFERENT token: first-touch must not change.
-    handle_message(channel, _inbound("Need an appointment [ref:web-booking]",
-                                     message_id="SM2"),
-                   session_factory=session_factory)
+    handle_message(
+        channel,
+        make_inbound("Hi [ref:qr-reception]", message_id="SM1"),
+        session_factory=session_factory,
+        store=InMemoryConversationStore(),
+    )
+    # Days later (conversation state expired), a DIFFERENT token: recognized,
+    # not duplicated, and first-touch attribution must not change.
+    handle_message(
+        channel,
+        make_inbound("Need an appointment [ref:web-booking]", message_id="SM2"),
+        session_factory=session_factory,
+        store=InMemoryConversationStore(),  # fresh store = expired state
+    )
 
     assert _patient_count(session_factory) == 1
     with session_factory() as session:
@@ -120,7 +91,12 @@ def test_returning_patient_recognized_not_duplicated(session_factory, clinic):
 
 def test_message_without_token_still_works(session_factory, clinic):
     channel = FakeChannel()
-    handle_message(channel, _inbound("Hello doctor"), session_factory=session_factory)
+    handle_message(
+        channel,
+        make_inbound("Hello doctor"),
+        session_factory=session_factory,
+        store=InMemoryConversationStore(),
+    )
 
     with session_factory() as session:
         patient = patients.get_patient_by_phone(
@@ -136,8 +112,12 @@ def test_message_without_token_still_works(session_factory, clinic):
 
 def test_unknown_clinic_number_drops_message(session_factory, clinic):
     channel = FakeChannel()
-    handle_message(channel, _inbound("Hi", recipient="+10000000000"),
-                   session_factory=session_factory)
+    handle_message(
+        channel,
+        make_inbound("Hi", recipient="+10000000000"),
+        session_factory=session_factory,
+        store=InMemoryConversationStore(),
+    )
     assert channel.sent == []
     assert _patient_count(session_factory) == 0
 
@@ -147,8 +127,12 @@ def test_consent_is_committed_before_any_send(session_factory, clinic):
     send blows up, the patient + consent must already be on record."""
     channel = FakeChannel(fail_sends=True)
     with pytest.raises(RuntimeError, match="simulated provider outage"):
-        handle_message(channel, _inbound("Hi [ref:qr-reception]"),
-                       session_factory=session_factory)
+        handle_message(
+            channel,
+            make_inbound("Hi [ref:qr-reception]"),
+            session_factory=session_factory,
+            store=InMemoryConversationStore(),
+        )
 
     with session_factory() as session:
         patient = patients.get_patient_by_phone(
