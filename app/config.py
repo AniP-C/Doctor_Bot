@@ -37,5 +37,13 @@ class Settings(BaseSettings):
     # Abandoned conversations expire after this long.
     conversation_ttl_hours: int = 48
 
+    # --- Reminder engine (Session 7) ---
+    # ADR: APScheduler in-process, not Celery+Redis — single-worker POC on a
+    # machine without Redis/Docker. Upgrade trigger: multiple workers/many
+    # clinics → Celery, reusing send_due_reminders() as the task body.
+    scheduler_enabled: bool = True
+    reminder_poll_seconds: int = 60
+    appointment_reminder_lead_hours: int = 24
+
 
 settings = Settings()

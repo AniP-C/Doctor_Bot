@@ -41,3 +41,9 @@ def get_clinic_by_whatsapp_number(session: Session, whatsapp_number: str) -> Cli
     return session.execute(
         select(Clinic).where(Clinic.whatsapp_number == whatsapp_number)
     ).scalar_one_or_none()
+
+
+def list_clinics(session: Session) -> list[Clinic]:
+    """Registry scan for cross-tenant workers (the reminder engine iterates
+    clinics, then opens a tenant_session per clinic — RLS stays intact)."""
+    return list(session.execute(select(Clinic).order_by(Clinic.created_at)).scalars())

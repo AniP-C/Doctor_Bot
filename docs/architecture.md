@@ -49,6 +49,7 @@ columns are set by the database (`server_default=now()`).
 | `clinic_profiles` | Patient-visible clinic facts (Session 4) | PK = `clinic_id` (1:1 with clinic); `timings` JSON (per-weekday `[open, close]` ranges — split shifts supported), `address`, `services` JSON. Operator-entered via `scripts/set_clinic_profile.py`, served verbatim — **never AI-generated**. Under RLS (migration 0002) |
 | `unmatched_messages` | Intent-miss review queue (Session 5) | Token-stripped free text the classifier couldn't route + provider message id. Deliberately NOT audit entries: raw patient text must be retention-managed/deletable (Session 15 sets the schedule); the audit log is immutable and body-free. Under RLS (migration 0003) |
 | `appointments` | Bookings (Session 6) | `slot_start`/`slot_end` UTC (display in `Clinic.timezone`); status `booked`/`rescheduled`/`cancelled`/`completed` — reschedules update the row, one active appointment per patient (POC model). Slots computed from `clinic_profiles.timings` (`app/scheduling/slots.py`), no calendar sync yet (Phase 3). Under RLS (migration 0004) |
+| `scheduled_reminders` | Generic future sends (Session 7) | kind `appointment`/`medicine`/`follow_up`/`broadcast`; JSON payload (`text` + kind facts); `ref_id` → the appointment/regimen/broadcast that caused it (cancelling that cancels these); status `pending`→`sent`/`failed`/`cancelled` (`failed` terminal in v1, no auto-retry). Under RLS (migration 0005) |
 
 **Audit `event_type` registry** — every session that introduces an event adds
 it here (Session 15 reviews completeness):
@@ -58,6 +59,8 @@ it here (Session 15 reviews completeness):
 | `patient_created` | Session 2 | First contact creates a patient (`app/handlers/identity.py`) |
 | `consent_granted` | Session 2 | `service` consent recorded on first contact (`app/handlers/identity.py`) |
 | `reception_handoff_requested` | Session 3 | Patient completed the "talk to reception" flow (`app/handlers/router.py`). Payload = message id only — bodies never enter the audit log |
+| `appointment_booked` / `appointment_rescheduled` / `appointment_cancelled` | Session 6 | Every appointment transition (`app/handlers/booking.py`) |
+| `reminder_scheduled` / `reminder_sent` / `reminder_failed` / `reminder_cancelled` / `reminder_skipped_no_consent` | Session 7 | Reminder lifecycle (`booking.py` hooks + `app/scheduling/engine.py`) |
 
 **Audit payload rule:** event *facts* only (ids, types, statuses). Never
 clinical content, never message bodies containing health data, never secrets.
@@ -191,6 +194,29 @@ TIMINGS/SERVICES intents reuse the exact menu-item-2/3 read path
 (`router._profile_reply`); RECEPTION enters the same two-step handoff as
 menu item 6. Misses are written to `unmatched_messages` — the review queue
 that tunes the rules and later becomes the v2 evaluation set.
+
+## Reminder engine (Session 7)
+
+`scheduled_reminders` + `app/scheduling/engine.py::send_due_reminders()`:
+finds due `pending` rows, re-checks active `service` consent **at send
+time** (STOP relies on this), sends via the channel adapter, flips status
+with a per-reminder commit. Idempotent by status — only `pending` rows are
+ever processed. RLS-respecting: the worker iterates the clinic registry and
+opens a `tenant_session` per clinic, so it never needs a BYPASSRLS role.
+
+**ADR — APScheduler in-process, not Celery+Redis:** the POC is one uvicorn
+worker on a machine without Redis/Docker. APScheduler (started in the
+FastAPI lifespan, `max_instances=1`, `coalesce=True`) is zero-infra, and
+`send_due_reminders()` is a plain callable — the Celery upgrade (needed at
+multiple workers / many clinics) reuses it as the task body unchanged.
+
+Producers so far: appointment confirmation schedules a reminder
+`APPOINTMENT_REMINDER_LEAD_HOURS` (24h) before the slot; reschedule swaps
+it; cancel kills it. Sessions 8/11/12 add medicine, follow-up, broadcast.
+
+Sandbox caveat: business-initiated sends outside the 24h service window
+need approved templates on a registered sender — during POC testing,
+reminders deliver reliably when the patient has messaged within 24h.
 
 ## Append-only audit log
 

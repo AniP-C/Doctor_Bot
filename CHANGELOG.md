@@ -3,6 +3,11 @@
 One line per completed build session (see docs/BUILD_SESSIONS.md §4 for the
 detailed session log).
 
+- **2026-07-13 — Session 7: reminder & scheduling engine.** Generic
+  `scheduled_reminders` engine (migration 0005) polled by in-process
+  APScheduler (ADR: no Redis on dev; Celery-ready function). Consent
+  re-checked at send time; idempotent by status; appointment confirmations
+  now schedule a 24h-before reminder, reschedules swap it, cancels kill it.
 - **2026-07-13 — Session 6: appointment booking & reschedule.** Slots
   generated from the clinic's hours (30-min, split-shift aware, UTC-stored,
   clinic-tz display); numbered pick → confirm → booked with audit trail;

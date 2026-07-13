@@ -23,9 +23,10 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.conversation import ConversationState
 from app.models import Appointment, Clinic, Patient
-from app.repositories import appointments, audit, clinic_profiles
+from app.repositories import appointments, audit, clinic_profiles, reminders
 from app.scheduling.slots import SLOT_MINUTES, generate_slots
 from app.timeutil import ensure_utc, utcnow
 
@@ -260,8 +261,50 @@ def handle_manage(
 
 
 def _on_confirmed(session, clinic, patient, appointment: Appointment) -> None:
-    """Post-booking hook. Session 7 wires the reminder engine here."""
+    """Session 7: (re)schedule the pre-visit reminder. On reschedule the old
+    pending reminder is cancelled first, so exactly one is ever pending."""
+    reminders.cancel_pending_for_ref(session, clinic_id=clinic.id, ref_id=appointment.id)
+    lead = timedelta(hours=settings.appointment_reminder_lead_hours)
+    send_at = ensure_utc(appointment.slot_start) - lead
+    if send_at <= utcnow():
+        return  # slot is closer than the lead time — skip rather than spam
+    tz = ZoneInfo(clinic.timezone)
+    text = (
+        f"Reminder: your appointment at {clinic.name} is on "
+        f"{_fmt_slot(appointment.slot_start, tz)}. Reply 1 to reschedule."
+    )
+    reminders.schedule_reminder(
+        session,
+        clinic_id=clinic.id,
+        patient_id=patient.id,
+        kind="appointment",
+        payload={"text": text, "appointment_id": str(appointment.id)},
+        send_at=send_at,
+        ref_id=appointment.id,
+    )
+    audit.log_event(
+        session,
+        clinic_id=clinic.id,
+        patient_id=patient.id,
+        event_type="reminder_scheduled",
+        payload={
+            "kind": "appointment",
+            "appointment_id": str(appointment.id),
+            "send_at": send_at.isoformat(),
+        },
+    )
 
 
 def _on_cancelled(session, clinic, patient, appointment: Appointment) -> None:
-    """Post-cancel hook. Session 7 cancels pending reminders here."""
+    """Session 7: a cancelled appointment must never remind anyone."""
+    cancelled = reminders.cancel_pending_for_ref(
+        session, clinic_id=clinic.id, ref_id=appointment.id
+    )
+    if cancelled:
+        audit.log_event(
+            session,
+            clinic_id=clinic.id,
+            patient_id=patient.id,
+            event_type="reminder_cancelled",
+            payload={"appointment_id": str(appointment.id), "count": cancelled},
+        )

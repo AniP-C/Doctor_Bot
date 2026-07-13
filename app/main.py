@@ -8,6 +8,7 @@ The reply is sent via the REST API (channel.send), so the webhook itself
 returns an empty TwiML document.
 """
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, Response
 
@@ -18,7 +19,39 @@ from app.handlers.router import handle_message
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("clinic-bot")
 
-app = FastAPI(title="Clinic WhatsApp Assistant")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Start the reminder poller with the web process (Session 7).
+
+    ADR: APScheduler in-process — see app/config.py + docs/architecture.md.
+    max_instances=1 + coalesce means overlapping/missed ticks collapse into
+    one run, which together with status-gating keeps sends idempotent.
+    """
+    scheduler = None
+    if settings.scheduler_enabled:
+        from apscheduler.schedulers.background import BackgroundScheduler
+
+        from app.scheduling.engine import send_due_reminders
+
+        scheduler = BackgroundScheduler(timezone="UTC")
+        scheduler.add_job(
+            send_due_reminders,
+            "interval",
+            seconds=settings.reminder_poll_seconds,
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.start()
+        logger.info(
+            "Reminder scheduler running (every %ss)", settings.reminder_poll_seconds
+        )
+    yield
+    if scheduler is not None:
+        scheduler.shutdown(wait=False)
+
+
+app = FastAPI(title="Clinic WhatsApp Assistant", lifespan=lifespan)
 
 
 @app.get("/health")
