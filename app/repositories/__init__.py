@@ -14,6 +14,7 @@ from app.repositories import (
     clinics,
     consents,
     patients,
+    regimens,
     reminders,
     unmatched_messages,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "clinics",
     "consents",
     "patients",
+    "regimens",
     "reminders",
     "unmatched_messages",
 ]

@@ -45,5 +45,12 @@ class Settings(BaseSettings):
     reminder_poll_seconds: int = 60
     appointment_reminder_lead_hours: int = 24
 
+    # --- Internal staff API (Session 8+) ---
+    # Shared bearer token for receptionist/operator endpoints. Empty =
+    # endpoints disabled (503, fail closed). Real staff auth: Phase 3.
+    internal_api_token: str = ""
+    # Open-ended regimens pre-generate this many days of reminders.
+    medicine_reminder_horizon_days: int = 30
+
 
 settings = Settings()

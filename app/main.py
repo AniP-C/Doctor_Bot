@@ -53,6 +53,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Clinic WhatsApp Assistant", lifespan=lifespan)
 
+from app.internal_api import router as internal_router  # noqa: E402
+
+app.include_router(internal_router)
+
 
 @app.get("/health")
 def health() -> dict:

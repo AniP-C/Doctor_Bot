@@ -3,6 +3,11 @@
 One line per completed build session (see docs/BUILD_SESSIONS.md §4 for the
 detailed session log).
 
+- **2026-07-13 — Session 8: medicine reminders (structured entry).**
+  `medicine_regimens` + authenticated `/internal` staff API: receptionist
+  posts medicine/dose/times; clinic-local schedules expand into the
+  Session-7 engine (30-day horizon cap); ending a regimen cancels all
+  future sends; notes verbatim-only, medicine names kept out of audit.
 - **2026-07-13 — Session 7: reminder & scheduling engine.** Generic
   `scheduled_reminders` engine (migration 0005) polled by in-process
   APScheduler (ADR: no Redis on dev; Celery-ready function). Consent

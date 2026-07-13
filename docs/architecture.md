@@ -50,6 +50,7 @@ columns are set by the database (`server_default=now()`).
 | `unmatched_messages` | Intent-miss review queue (Session 5) | Token-stripped free text the classifier couldn't route + provider message id. Deliberately NOT audit entries: raw patient text must be retention-managed/deletable (Session 15 sets the schedule); the audit log is immutable and body-free. Under RLS (migration 0003) |
 | `appointments` | Bookings (Session 6) | `slot_start`/`slot_end` UTC (display in `Clinic.timezone`); status `booked`/`rescheduled`/`cancelled`/`completed` — reschedules update the row, one active appointment per patient (POC model). Slots computed from `clinic_profiles.timings` (`app/scheduling/slots.py`), no calendar sync yet (Phase 3). Under RLS (migration 0004) |
 | `scheduled_reminders` | Generic future sends (Session 7) | kind `appointment`/`medicine`/`follow_up`/`broadcast`; JSON payload (`text` + kind facts); `ref_id` → the appointment/regimen/broadcast that caused it (cancelling that cancels these); status `pending`→`sent`/`failed`/`cancelled` (`failed` terminal in v1, no auto-retry). Under RLS (migration 0005) |
+| `medicine_regimens` | Structured medicine entry (Session 8) | Receptionist-entered ONLY (OCR is v2); clinic-local `times` JSON expanded into reminder rows at entry, horizon-capped (30d default; top-up job is the Celery-upgrade TODO); `note` included verbatim in texts only if provided. Under RLS (migration 0006) |
 
 **Audit `event_type` registry** — every session that introduces an event adds
 it here (Session 15 reviews completeness):
@@ -61,6 +62,7 @@ it here (Session 15 reviews completeness):
 | `reception_handoff_requested` | Session 3 | Patient completed the "talk to reception" flow (`app/handlers/router.py`). Payload = message id only — bodies never enter the audit log |
 | `appointment_booked` / `appointment_rescheduled` / `appointment_cancelled` | Session 6 | Every appointment transition (`app/handlers/booking.py`) |
 | `reminder_scheduled` / `reminder_sent` / `reminder_failed` / `reminder_cancelled` / `reminder_skipped_no_consent` | Session 7 | Reminder lifecycle (`booking.py` hooks + `app/scheduling/engine.py`) |
+| `regimen_created` / `regimen_ended` | Session 8 | Medicine regimen lifecycle (`app/internal_api.py`). Payload = ids/counts only — medicine names are clinical content and stay out of the audit log |
 
 **Audit payload rule:** event *facts* only (ids, types, statuses). Never
 clinical content, never message bodies containing health data, never secrets.
@@ -217,6 +219,16 @@ it; cancel kills it. Sessions 8/11/12 add medicine, follow-up, broadcast.
 Sandbox caveat: business-initiated sends outside the 24h service window
 need approved templates on a registered sender — during POC testing,
 reminders deliver reliably when the patient has messaged within 24h.
+
+## Internal staff API (Session 8+)
+
+`/internal/*` (`app/internal_api.py`) is the receptionist/operator surface —
+patients never touch it. POC auth: one shared bearer token
+(`INTERNAL_API_TOKEN`, constant-time compared; unset = 503 fail-closed).
+Per-user staff auth arrives with the Phase-3 dashboard. Endpoints so far:
+`POST /internal/regimens` (create + expand reminders; requires the patient
+to have active service consent → 409 otherwise) and
+`POST /internal/regimens/{id}/end` (stop future sends).
 
 ## Append-only audit log
 

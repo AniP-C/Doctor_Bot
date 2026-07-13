@@ -8,6 +8,7 @@ from app.models.clinic import Clinic
 from app.models.clinic_profile import ClinicProfile
 from app.models.consent import CONSENT_TYPES, ConsentRecord
 from app.models.patient import Patient
+from app.models.regimen import MedicineRegimen
 from app.models.reminder import ScheduledReminder
 from app.models.unmatched import UnmatchedMessage
 
@@ -19,6 +20,7 @@ __all__ = [
     "Clinic",
     "ClinicProfile",
     "ConsentRecord",
+    "MedicineRegimen",
     "Patient",
     "ScheduledReminder",
     "UnmatchedMessage",

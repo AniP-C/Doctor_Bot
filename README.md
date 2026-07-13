@@ -123,9 +123,9 @@ patient data always lives in the database.
 
 ## Next slice
 
-Session 6 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)):
-appointment booking & reschedule — multi-step FSM flow, slots generated
-from the clinic profile's hours, every booking/reschedule/cancel audited.
+Session 9 (see [docs/BUILD_SESSIONS.md](docs/BUILD_SESSIONS.md)):
+prescription PDF delivery — storage behind an interface, internal upload
+endpoint, WhatsApp media send with app-mediated (never public) file access.
 
 ## Sandbox limits to remember
 
