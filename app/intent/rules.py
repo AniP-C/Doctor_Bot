@@ -26,6 +26,16 @@ _PRIORITIZED_PATTERNS: list[tuple[Intent, re.Pattern[str]]] = [
         ),
     ),
     (
+        # Wants an appointment. Checked before TIMINGS so "book a time" and
+        # "appointment kab milega" go to booking, not the timings answer.
+        Intent.BOOKING,
+        re.compile(
+            r"\bappointments?\b|\bbook(ing)?\b|\breschedule\b"
+            r"|\bslots?\b|\bvisit\b|\bmilna (hai|tha)\b|\bdikhana\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         Intent.TIMINGS,
         re.compile(
             r"\btimings?\b|\btime\b|\bhours\b|\bopen(ing|s)?\b|\bclos(e|es|ed|ing)\b"

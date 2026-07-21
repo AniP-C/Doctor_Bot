@@ -6,3 +6,8 @@ venv/
 .pytest_cache/
 # Local SQLite POC database — real data, never in the repo.
 *.db
+# Combined app log (logs/bot.log) + ad-hoc process logs.
+logs/
+*.log
+# Uploaded report files sent to patients — real data, never in the repo.
+media/

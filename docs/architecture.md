@@ -21,9 +21,15 @@ Twilio / Meta  ──webhook──►  FastAPI (app/main.py)
                         app/repositories/*  (the only place queries live)
                                 │
                                 ▼
-                        PostgreSQL (tenants, patients, consent, audit)
-                        Redis      (conversation state, queues — Session 3/7)
+                        SQLite file DB (tenants, patients, consent, audit…)
+                        + in-process conversation state & scheduler
 ```
+
+> **Infra ADR (Session 9):** SQLite + in-memory state + APScheduler in ONE
+> uvicorn worker is the *blessed* deployment, not a stopgap. Redis was
+> removed entirely; Postgres remains a `DATABASE_URL` swap (the RLS
+> migrations are dialect-gated and dormant on SQLite). Revisit only if the
+> product genuinely needs multiple worker processes.
 
 Two hard boundaries, both established early on purpose:
 
@@ -163,12 +169,12 @@ state per (clinic, phone) in a `ConversationStore` (`app/conversation/`):
 `{"state": "main_menu", "context": {...}}`, TTL `CONVERSATION_TTL_HOURS`
 (default 48h, refreshed on every message). Expired/absent state simply
 re-greets with the menu — state is navigation position, never patient data;
-everything that matters lives in Postgres.
+everything that matters lives in the database.
 
-Backends, chosen by `CONVERSATION_STORE`:
-- `redis` (default) — multi-worker safe, the deployment target.
-- `memory` — process-local dict with the same TTL semantics, for dev
-  machines without Redis and for tests. Single worker only.
+One backend since Session 9: `InMemoryConversationStore` (process-local
+dict, TTL semantics). Redis was removed on purpose — single-worker target,
+and losing navigation state on a restart only re-shows the menu. A
+multi-worker future reintroduces a shared store behind the same interface.
 
 States so far: `main_menu` (digits 1–6 dispatch; `help` re-shows the menu;
 unmatched → fallback text, which is where Session 5's intent classifier
@@ -182,20 +188,43 @@ patient after a deploy.
 ## Free-text intent (Session 5)
 
 The router's fallback branch consults an `IntentClassifier`
-(`app/intent/`) — the same seam pattern as the channel adapter, so the v2
-LLM classifier is a factory swap, not a router change. v1 is
+(`app/intent/`) — the same seam pattern as the channel adapter. v1 is
 `RuleBasedClassifier`: prioritized keyword/regex tables, checked
-most-action-specific first (RECEPTION → TIMINGS → SERVICES → THANKS →
-GREETING, with GREETING matching whole-message greetings only, so
-"hi, what are your timings?" routes to timings). **No LLM anywhere in the
-chat path** — deterministic, free, instant, and safe for a health product;
-any future LLM sits behind the guarded AI service boundary per the master
-plan.
+most-action-specific first (RECEPTION → BOOKING → TIMINGS → SERVICES →
+THANKS → GREETING, with GREETING matching whole-message greetings only, so
+"hi, what are your timings?" routes to timings).
+
+**Session 9 — the promised v2, kept on a tight leash:** when
+`GEMINI_API_KEY` is set, a `HybridClassifier` runs the rules first (free,
+instant, deterministic) and sends only rule *misses* to Gemini Flash
+(`app/intent/llm.py`). The model's entire authority is picking ONE label
+from the closed Intent enum via structured output — it never writes
+patient-facing text, never sees or generates clinic facts, and any
+error/timeout (4s cap) degrades to the normal unmatched flow. Without a
+key, behavior is exactly the rules-only v1. The guardrails stand: replies
+the patient sees are always operator-entered content.
 
 TIMINGS/SERVICES intents reuse the exact menu-item-2/3 read path
-(`router._profile_reply`); RECEPTION enters the same two-step handoff as
-menu item 6. Misses are written to `unmatched_messages` — the review queue
-that tunes the rules and later becomes the v2 evaluation set.
+(`router._profile_reply`); BOOKING starts the Session-6 flow; RECEPTION
+enters the same two-step handoff as menu item 6. Misses are written to
+`unmatched_messages` — the review queue (now visible in the dashboard) that
+tunes the rules and the LLM prompt. Since Session 9 a classifiable question
+in the very first message is answered above the greeting menu instead of
+being ignored.
+
+## Interactive messages (Session 9)
+
+Outbound messages can carry `Option`s (id, title, description). The Twilio
+adapter renders them natively via the Content API: 2–3 options → WhatsApp
+quick-reply buttons, 4–10 → a list message. Templates are generic per
+*shape* (`clinicbot_list_6_desc_v1` …) with body/titles/ids filled from
+content variables at send time, created lazily and reused (friendly_name
+lookup → in-memory cache). Option ids are always the menu digits, and a tap
+comes back as `ButtonPayload`/`ListId` → `InboundMessage.interactive_id` →
+routed through the *same* code path as a typed digit. Any interactive-path
+failure falls back to `OutboundMessage.as_plain_text()` (the numbered text),
+so `INTERACTIVE_BUTTONS=false`, sandbox quirks, or Content API outages cost
+nothing but polish.
 
 ## Reminder engine (Session 7)
 
@@ -225,10 +254,18 @@ reminders deliver reliably when the patient has messaged within 24h.
 `/internal/*` (`app/internal_api.py`) is the receptionist/operator surface —
 patients never touch it. POC auth: one shared bearer token
 (`INTERNAL_API_TOKEN`, constant-time compared; unset = 503 fail-closed).
-Per-user staff auth arrives with the Phase-3 dashboard. Endpoints so far:
+Per-user staff auth arrives with the Phase-3 dashboard. Endpoints:
 `POST /internal/regimens` (create + expand reminders; requires the patient
-to have active service consent → 409 otherwise) and
-`POST /internal/regimens/{id}/end` (stop future sends).
+to have active service consent → 409 otherwise),
+`POST /internal/regimens/{id}/end` (stop future sends), and the Session-9
+dashboard surface — reads (`/clinics`, `/overview`, `/patients[/{id}]`,
+`/appointments`, `/unmatched`) and sends (`POST /messages` free text,
+`POST /reports` file upload → stored under `media/` with an unguessable
+UUID name, served at `PUBLIC_BASE_URL/media/…` for WhatsApp to fetch).
+Every send re-checks service consent; audit entries carry ids/lengths only,
+never bodies or uploaded filenames. The dashboard itself is one static page
+(`app/static/dashboard.html`) served at `/dashboard`; all data flows
+through the token-authed API.
 
 ## Append-only audit log
 
@@ -244,12 +281,13 @@ Three layers, weakest to strongest:
 ## Local development
 
 ```bash
-docker compose up -d          # Postgres 16 + Redis 7 (dev credentials)
 pip install -r requirements.txt
-alembic upgrade head          # uses DATABASE_URL (defaults to the compose DB)
+alembic upgrade head          # creates ./clinic_bot.db (SQLite)
 pytest                        # unit tests run on SQLite, no services needed
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --port 8001
 ```
+
+No services to start — see docs/runbook.md for the full Twilio/ngrok loop.
 
 Migration URL resolution (`alembic/env.py`): programmatic override on the
 Alembic `Config` (tests) → else `DATABASE_URL` env / `.env` via app settings.
@@ -262,6 +300,9 @@ Alembic `Config` (tests) → else `DATABASE_URL` env / `.env` via app settings.
 | **SQLite for unit tests, Postgres-gated RLS tests** | Tests run anywhere with zero services (this machine has no Docker); the migration chain is dialect-aware, and RLS assertions run against real Postgres via `TEST_POSTGRES_URL` | CI gets a Postgres service — then RLS tests run on every push |
 | **Portable enum (`VARCHAR + CHECK`) for `consent_type`** | Native PG enums make adding a value an `ALTER TYPE` migration; CHECK keeps SQLite parity | Never, realistically |
 | **Client-side UUID generation** | Tenant id must be known before the INSERT to set the RLS variable; also simplifies cross-table writes in one flush | — |
-| **Conversation store behind an interface, Redis default + in-memory fallback** | Dev machine has no Redis; the seam keeps prod semantics (TTL, clinic-scoped keys) testable via fakeredis and swappable by env var | Multi-worker deployment: `memory` must never be used there |
+| **In-memory conversation store only (Redis removed, Session 9)** | Target scale is tens of clinics on one worker; a lost state = menu re-shown, never data loss. One less service to install/run/debug | Multi-worker deployment: bring back a shared store behind the same interface |
+| **SQLite as the blessed DB (Session 9)** | Zero setup on the clinic-side deployment; volumes are tiny; Postgres stays a `DATABASE_URL` swap with the RLS migrations dormant until then | Multiple workers, or a managed multi-clinic SaaS deployment |
+| **Interactive menus via generic per-shape Content templates (Session 9)** | A handful of variable-filled templates serve every message forever (no per-message template litter); option ids = menu digits so taps and typed numbers share one code path; plain-text fallback on any failure | Meta Cloud adapter (Session 14) sends native interactive objects directly |
+| **Gemini = label-picker only, rules first (Session 9)** | Rules stay free/deterministic for the common 80%; the LLM only maps missed free text onto the closed Intent enum — no generated patient-facing text, no clinic facts, hard timeout, silent degrade | Review-queue data justifying more intents, or an on-prem/multilingual model swap |
 | **Unmatched text in its own table, not the audit log** | Raw patient text may mention health matters → must be deletable under a retention schedule; the audit log is immutable and never holds bodies | Session 15 sets the retention schedule |
-| **First message after state expiry greets + shows menu (not classified)** | The patient wasn't looking at a menu when they typed; greeting keeps context. They can re-ask — and from `main_menu`, free text IS classified | If review-queue data shows many first-message questions, classify on the no-state path too |
+| **First message: greet + menu, but answer TIMINGS/SERVICES questions above it (revised Session 9)** | The old "greet only" behavior ignored a question asked in the first message ("doctor ki timing kya hai" got a bare menu); now the classifier runs and safe read-only intents are answered inline, then the menu follows | If review data shows first-message BOOKING/RECEPTION asks, route those too |

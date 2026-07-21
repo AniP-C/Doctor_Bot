@@ -18,22 +18,23 @@ class Settings(BaseSettings):
     # Sandbox default. Replace with your registered sender for the live pilot.
     twilio_whatsapp_from: str = "whatsapp:+14155238886"
 
+    # Send tappable WhatsApp list/button menus (Session 9). Typed numbers
+    # always work; flip this off to force plain numbered text everywhere.
+    interactive_buttons: bool = True
+
     # Verify inbound webhooks are genuinely from Twilio. Keep ON in production.
     validate_twilio_signature: bool = True
     # The public URL Twilio calls (e.g. your ngrok https URL, no trailing path).
     # Needed so signature validation uses the exact URL Twilio signed.
     public_base_url: str = ""
 
-    # --- Persistence (Session 1) ---
-    # Defaults match docker-compose.yml for local dev. Real deployments set
-    # DATABASE_URL/REDIS_URL from a secrets manager, never from the repo.
-    database_url: str = "postgresql+psycopg://clinic:clinic@localhost:5432/clinic_bot"
-    redis_url: str = "redis://localhost:6379/0"
+    # --- Persistence (Session 1; simplified Session 9) ---
+    # ADR: SQLite file DB. At the target scale (tens of clinics, one worker)
+    # it's plenty, and there is nothing to install or keep running. Postgres
+    # remains a straight swap via DATABASE_URL if that ever changes.
+    database_url: str = "sqlite:///./clinic_bot.db"
 
-    # --- Conversation state (Session 3) ---
-    # "redis" (default; multi-worker safe) or "memory" (single process only —
-    # dev machines without Redis, and unit tests).
-    conversation_store: str = "redis"
+    # --- Conversation state (Session 3; in-memory only since Session 9) ---
     # Abandoned conversations expire after this long.
     conversation_ttl_hours: int = 48
 
@@ -44,6 +45,15 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     reminder_poll_seconds: int = 60
     appointment_reminder_lead_hours: int = 24
+
+    # --- Intent LLM fallback (Session 9) ---
+    # Empty key = rules-only classification (exactly the old behavior).
+    # With a key, free text the rules can't match is classified by Gemini
+    # into the same closed Intent set — label-picking only, never reply text.
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    # Hard cap per call; on timeout the message just takes the unmatched path.
+    intent_llm_timeout_seconds: float = 4.0
 
     # --- Internal staff API (Session 8+) ---
     # Shared bearer token for receptionist/operator endpoints. Empty =

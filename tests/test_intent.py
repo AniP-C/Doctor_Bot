@@ -34,6 +34,12 @@ from tests.conftest import FakeChannel, make_inbound
         ("I want to talk to a person", Intent.RECEPTION),
         ("can I speak to the doctor", Intent.RECEPTION),
         ("human please", Intent.RECEPTION),
+        # booking (Session 9) — beats TIMINGS for "book a time" phrasing
+        ("i want to book an appointment", Intent.BOOKING),
+        ("appointment mil sakta hai?", Intent.BOOKING),
+        ("can I reschedule my visit", Intent.BOOKING),
+        ("doctor se milna hai", Intent.BOOKING),
+        ("book a time for tomorrow", Intent.BOOKING),
         # thanks / bye
         ("thanks a lot!", Intent.THANKS),
         ("thank you", Intent.THANKS),
@@ -57,9 +63,9 @@ def test_rule_based_classification(text, expected):
     assert RuleBasedClassifier().classify(text) == expected
 
 
-def test_factory_wires_the_rule_based_classifier_only():
+def test_factory_is_rules_only_without_gemini_key():
     classifier = get_intent_classifier()
-    assert isinstance(classifier, RuleBasedClassifier)  # the only v1 impl
+    assert isinstance(classifier, RuleBasedClassifier)
 
 
 # --- through the router --------------------------------------------------------
@@ -91,7 +97,7 @@ def convo(session_factory, seeded):
             session_factory=session_factory,
             store=store,
         )
-        return channel.sent[-1].text
+        return channel.sent[-1].as_plain_text()
 
     send("Hi")  # greet → main_menu; free text below is classified, not menu digits
     return send
@@ -113,13 +119,13 @@ def test_free_text_reception_enters_two_step_flow(convo):
 
 
 def test_greeting_and_thanks_replies(convo):
-    assert "1. Book / reschedule appointment" in convo("hello")
+    assert "1. Book appointment" in convo("hello")
     assert convo("thank you!") == menu.THANKS_REPLY
 
 
 def test_unmatched_text_logged_and_falls_back(session_factory, seeded, convo):
     reply = convo("my eye hurts since yesterday", message_id="SM42")
-    assert reply == menu.FALLBACK_TEXT
+    assert menu.FALLBACK_TEXT in reply
 
     with session_factory() as session:
         [entry] = unmatched_messages.list_unmatched(session, clinic_id=seeded.id)

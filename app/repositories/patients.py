@@ -1,7 +1,7 @@
 """Patient access, always clinic-scoped."""
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import Patient
@@ -50,3 +50,31 @@ def get_patient_by_phone(
             Patient.clinic_id == clinic_id, Patient.phone_e164 == phone_e164
         )
     ).scalar_one_or_none()
+
+
+def list_patients(
+    session: Session,
+    *,
+    clinic_id: uuid.UUID,
+    q: str | None = None,
+    limit: int = 200,
+) -> list[Patient]:
+    """Dashboard list/search (Session 9): newest first, optional name/phone
+    substring filter."""
+    stmt = select(Patient).where(Patient.clinic_id == clinic_id)
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(Patient.phone_e164.like(like), Patient.name.ilike(like))
+        )
+    return list(
+        session.execute(
+            stmt.order_by(Patient.created_at.desc()).limit(limit)
+        ).scalars()
+    )
+
+
+def count_patients(session: Session, *, clinic_id: uuid.UUID) -> int:
+    return session.execute(
+        select(func.count()).select_from(Patient).where(Patient.clinic_id == clinic_id)
+    ).scalar_one()

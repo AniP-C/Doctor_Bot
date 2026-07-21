@@ -77,7 +77,7 @@ def _convo(session_factory, store, phone):
             session_factory=session_factory,
             store=store,
         )
-        return channel.sent[-1].text
+        return channel.sent[-1].as_plain_text()
 
     return send
 
@@ -93,7 +93,7 @@ def test_book_end_to_end(session_factory, booking_clinic):
 
     send("Hi")
     slot_list = send("1")
-    assert "1." in slot_list and "0 to go back" in slot_list
+    assert "1." in slot_list and "0. Back to menu" in slot_list
 
     confirm = send("1")
     assert confirm.startswith("Book ") and "1. Yes" in confirm
@@ -190,7 +190,7 @@ def test_zero_backs_out_and_invalid_reprompts(session_factory, booking_clinic):
     send("Hi")
     send("1")
     reprompt = send("99")
-    assert "one of these numbers" in reprompt
+    assert "one of these slots" in reprompt
     out = send("0")
     assert out == booking.BACK_TO_MENU_TEXT
     assert _appointments(session_factory) == []

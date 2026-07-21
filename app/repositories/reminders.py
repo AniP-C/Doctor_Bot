@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import ScheduledReminder
@@ -92,6 +92,36 @@ def cancel_all_pending_for_patient(
         reminder.status = "cancelled"
     session.flush()
     return len(pending)
+
+
+def count_pending(session: Session, *, clinic_id: uuid.UUID) -> int:
+    """Dashboard overview card (Session 9)."""
+    return session.execute(
+        select(func.count())
+        .select_from(ScheduledReminder)
+        .where(
+            ScheduledReminder.clinic_id == clinic_id,
+            ScheduledReminder.status == "pending",
+        )
+    ).scalar_one()
+
+
+def list_pending_for_patient(
+    session: Session, *, clinic_id: uuid.UUID, patient_id: uuid.UUID, limit: int = 20
+) -> list[ScheduledReminder]:
+    """Patient detail view (Session 9): what's queued to go out, soonest first."""
+    return list(
+        session.execute(
+            select(ScheduledReminder)
+            .where(
+                ScheduledReminder.clinic_id == clinic_id,
+                ScheduledReminder.patient_id == patient_id,
+                ScheduledReminder.status == "pending",
+            )
+            .order_by(ScheduledReminder.send_at)
+            .limit(limit)
+        ).scalars()
+    )
 
 
 def list_for_ref(

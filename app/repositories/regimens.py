@@ -55,3 +55,19 @@ def end_regimen(
     regimen.end_date = end_date
     session.flush()
     return regimen
+
+
+def list_for_patient(
+    session: Session, *, clinic_id: uuid.UUID, patient_id: uuid.UUID
+) -> list[MedicineRegimen]:
+    """Patient detail view (Session 9), newest first."""
+    return list(
+        session.execute(
+            select(MedicineRegimen)
+            .where(
+                MedicineRegimen.clinic_id == clinic_id,
+                MedicineRegimen.patient_id == patient_id,
+            )
+            .order_by(MedicineRegimen.created_at.desc())
+        ).scalars()
+    )

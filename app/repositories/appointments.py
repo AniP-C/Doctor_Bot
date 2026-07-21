@@ -2,12 +2,12 @@
 handlers stay declarative; callers audit-log every transition.
 """
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Appointment
+from app.models import Appointment, Patient
 from app.models.appointment import ACTIVE_STATUSES
 from app.timeutil import ensure_utc
 
@@ -101,3 +101,63 @@ def complete_appointment(session: Session, appointment: Appointment) -> Appointm
     appointment.status = "completed"
     session.flush()
     return appointment
+
+
+# --- Dashboard reads (Session 9) ---------------------------------------------
+
+
+def list_upcoming_with_patients(
+    session: Session,
+    *,
+    clinic_id: uuid.UUID,
+    now: datetime,
+    days: int = 7,
+    limit: int = 200,
+) -> list[tuple[Appointment, Patient]]:
+    """Active appointments in [now, now+days) with their patients, soonest
+    first — the staff schedule view."""
+    rows = session.execute(
+        select(Appointment, Patient)
+        .join(Patient, Appointment.patient_id == Patient.id)
+        .where(
+            Appointment.clinic_id == clinic_id,
+            Appointment.status.in_(ACTIVE_STATUSES),
+            Appointment.slot_start >= now,
+            Appointment.slot_start < now + timedelta(days=days),
+        )
+        .order_by(Appointment.slot_start)
+        .limit(limit)
+    ).all()
+    return [(appointment, patient) for appointment, patient in rows]
+
+
+def count_upcoming(
+    session: Session, *, clinic_id: uuid.UUID, now: datetime, days: int = 7
+) -> int:
+    return session.execute(
+        select(func.count())
+        .select_from(Appointment)
+        .where(
+            Appointment.clinic_id == clinic_id,
+            Appointment.status.in_(ACTIVE_STATUSES),
+            Appointment.slot_start >= now,
+            Appointment.slot_start < now + timedelta(days=days),
+        )
+    ).scalar_one()
+
+
+def list_for_patient(
+    session: Session, *, clinic_id: uuid.UUID, patient_id: uuid.UUID, limit: int = 20
+) -> list[Appointment]:
+    """Patient history, newest first (any status — cancellations included)."""
+    return list(
+        session.execute(
+            select(Appointment)
+            .where(
+                Appointment.clinic_id == clinic_id,
+                Appointment.patient_id == patient_id,
+            )
+            .order_by(Appointment.slot_start.desc())
+            .limit(limit)
+        ).scalars()
+    )

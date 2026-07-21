@@ -3,6 +3,18 @@
 One line per completed build session (see docs/BUILD_SESSIONS.md §4 for the
 detailed session log).
 
+- **2026-07-21 — Session 9: simplification & staff surface (user-requested
+  improvement pass).** Infra diet: Redis/Postgres/Docker gone — SQLite +
+  in-memory state + one worker is the blessed setup. One combined log at
+  `logs/bot.log` (app + server + scheduler, bodies never). Tappable WhatsApp
+  list/button menus via generic per-shape Content API templates (typed
+  digits still work; plain-text fallback on any failure; taps route through
+  the same digit path). Intent v2: rules first, optional Gemini Flash
+  label-picker behind `GEMINI_API_KEY` (closed enum only, 4s cap, silent
+  degrade); new BOOKING intent; first-message questions answered above the
+  greeting menu. Staff dashboard at `/dashboard` (patients, appointments,
+  review queue, send message / report file, regimens) over new tenant-scoped
+  `/internal` endpoints; report uploads served from `media/` with UUID names.
 - **2026-07-13 — Session 8: medicine reminders (structured entry).**
   `medicine_regimens` + authenticated `/internal` staff API: receptionist
   posts medicine/dose/times; clinic-local schedules expand into the

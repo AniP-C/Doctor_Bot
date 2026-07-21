@@ -19,6 +19,7 @@ def get_channel() -> MessagingChannel:
             account_sid=settings.twilio_account_sid,
             auth_token=settings.twilio_auth_token,
             from_number=settings.twilio_whatsapp_from,
+            interactive=settings.interactive_buttons,
         )
     # v1:
     # if provider == "meta":

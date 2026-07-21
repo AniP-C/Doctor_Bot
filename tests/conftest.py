@@ -22,6 +22,19 @@ CLINIC_NUMBER = "+14155238886"
 PATIENT_PHONE = "+919812345678"
 
 
+@pytest.fixture(autouse=True)
+def rules_only_intent(monkeypatch):
+    """Unit tests never talk to Gemini: force the rules-only classifier even
+    when the developer's .env carries a real GEMINI_API_KEY."""
+    from app import intent
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    intent.get_intent_classifier.cache_clear()
+    yield
+    intent.get_intent_classifier.cache_clear()
+
+
 class FakeChannel(MessagingChannel):
     name = "fake"
 
@@ -45,6 +58,7 @@ def make_inbound(
     sender: str = PATIENT_PHONE,
     recipient: str = CLINIC_NUMBER,
     message_id: str = "SM1",
+    interactive_id: str | None = None,
 ) -> InboundMessage:
     return InboundMessage(
         channel="fake",
@@ -52,6 +66,7 @@ def make_inbound(
         text=text,
         message_id=message_id,
         recipient=recipient,
+        interactive_id=interactive_id,
         raw={"Body": text},
     )
 

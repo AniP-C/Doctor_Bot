@@ -28,12 +28,12 @@ def _send(channel, store, session_factory, text, message_id="SM1"):
         session_factory=session_factory,
         store=store,
     )
-    return channel.sent[-1].text
+    return channel.sent[-1].as_plain_text()
 
 
 def test_first_message_shows_menu(session_factory, clinic, channel, store):
     reply = _send(channel, store, session_factory, "Hi [ref:qr-reception]")
-    assert "1. Book / reschedule appointment" in reply
+    assert "1. Book appointment" in reply
     assert "6. Talk to reception" in reply
     assert "[ref:" not in reply
 
@@ -79,7 +79,8 @@ def test_two_step_reception_flow_proves_fsm(session_factory, clinic, channel, st
 def test_unmatched_input_gets_fallback_not_crash(session_factory, clinic, channel, store):
     _send(channel, store, session_factory, "Hi")
     reply = _send(channel, store, session_factory, "banana banana")
-    assert reply == menu.FALLBACK_TEXT
+    assert menu.FALLBACK_TEXT in reply
+    assert "6. Talk to reception" in reply   # menu buttons attached
     # Conversation still usable afterwards.
     assert _send(channel, store, session_factory, "5") == menu.STUB_REPLIES["5"]
 
@@ -87,7 +88,7 @@ def test_unmatched_input_gets_fallback_not_crash(session_factory, clinic, channe
 def test_help_reshows_menu(session_factory, clinic, channel, store):
     _send(channel, store, session_factory, "Hi")
     reply = _send(channel, store, session_factory, "help")
-    assert "1. Book / reschedule appointment" in reply
+    assert "1. Book appointment" in reply
 
 
 def test_expired_state_regreets(session_factory, clinic, channel):
@@ -101,7 +102,28 @@ def test_expired_state_regreets(session_factory, clinic, channel):
     clock["t"] = 200.0  # past the (refreshed) TTL → state gone
     reply = _send(channel, store, session_factory, "4")
     assert "Welcome back" in reply           # re-greeted with the menu
-    assert "1. Book / reschedule appointment" in reply
+    assert "1. Book appointment" in reply
+
+
+def test_tapped_option_routes_like_typed_digit(session_factory, clinic, channel, store):
+    """A tapped list row/button arrives as interactive_id — it must hit the
+    exact same routing as a typed digit (Session 9)."""
+    _send(channel, store, session_factory, "Hi")                    # → main_menu
+    handle_message(
+        channel,
+        # Body is the tapped row's *title*, not a digit — id must win.
+        make_inbound("Medicine reminders", interactive_id="4"),
+        session_factory=session_factory,
+        store=store,
+    )
+    assert channel.sent[-1].as_plain_text() == menu.STUB_REPLIES["4"]
+
+
+def test_menu_carries_tappable_options(session_factory, clinic, channel, store):
+    _send(channel, store, session_factory, "Hi")
+    sent = channel.sent[-1]
+    assert [o.id for o in sent.options] == ["1", "2", "3", "4", "5", "6"]
+    assert all(len(o.title) <= 24 for o in sent.options)   # WhatsApp row limit
 
 
 def test_unknown_state_self_heals(session_factory, clinic, channel, store):
@@ -112,5 +134,5 @@ def test_unknown_state_self_heals(session_factory, clinic, channel, store):
     from tests.conftest import CLINIC_NUMBER, PATIENT_PHONE  # noqa: F401
     store.set(clinic.id, PATIENT_PHONE, ConversationState("no_such_state"))
     reply = _send(channel, store, session_factory, "4")
-    assert "1. Book / reschedule appointment" in reply       # menu re-shown
+    assert "1. Book appointment" in reply       # menu re-shown
     assert _send(channel, store, session_factory, "4") == menu.STUB_REPLIES["4"]

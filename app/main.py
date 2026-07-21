@@ -9,14 +9,18 @@ returns an empty TwiML document.
 """
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.channels.factory import get_channel
 from app.config import settings
 from app.handlers.router import handle_message
+from app.log_setup import setup_logging
 
-logging.basicConfig(level=logging.INFO)
+setup_logging()
 logger = logging.getLogger("clinic-bot")
 
 
@@ -53,9 +57,24 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Clinic WhatsApp Assistant", lifespan=lifespan)
 
-from app.internal_api import router as internal_router  # noqa: E402
+from app.internal_api import MEDIA_DIR, router as internal_router  # noqa: E402
 
 app.include_router(internal_router)
+
+# Staff dashboard (Session 9): one static page; all data comes from the
+# token-authed /internal API, so serving the shell itself is harmless.
+_STATIC_DIR = Path(__file__).parent / "static"
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard() -> FileResponse:
+    return FileResponse(_STATIC_DIR / "dashboard.html")
+
+
+# Report files staff send to patients. Unguessable UUID names stand in for
+# auth here because WhatsApp/Twilio must fetch these URLs anonymously.
+MEDIA_DIR.mkdir(exist_ok=True)
+app.mount("/media", StaticFiles(directory=MEDIA_DIR), name="media")
 
 
 @app.get("/health")

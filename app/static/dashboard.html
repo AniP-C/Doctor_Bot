@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clinic Assistant — Staff Dashboard</title>
+<style>
+  :root{
+    --bg:#f4f6f8; --surface:#ffffff; --ink:#1c2733; --ink-2:#5b6774;
+    --ink-3:#8a94a0; --line:#e2e7ec; --accent:#0e6a5b; --accent-soft:#e3f1ee;
+    --danger:#a33d2f; --danger-soft:#f8e9e6; --warn-soft:#fdf3e0; --warn-ink:#7a5510;
+    --ok-soft:#e6f2e6; --ok-ink:#2c6b2f; --radius:10px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+       background:var(--bg);color:var(--ink)}
+  button{font:inherit;cursor:pointer}
+  input,select,textarea{font:inherit;color:var(--ink);background:var(--surface);
+    border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%}
+  input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
+  .btn{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:600}
+  .btn:hover{filter:brightness(1.08)}
+  .btn[disabled]{opacity:.55;cursor:default}
+  .btn.ghost{background:var(--surface);color:var(--ink);border:1px solid var(--line);font-weight:500}
+  .btn.small{padding:5px 10px;font-size:12.5px}
+  .btn.danger{background:var(--danger)}
+
+  /* layout */
+  #app{display:none;min-height:100vh}
+  aside{position:fixed;inset:0 auto 0 0;width:220px;background:var(--surface);
+    border-right:1px solid var(--line);padding:18px 14px;display:flex;flex-direction:column;gap:4px}
+  aside h1{font-size:15px;margin:2px 6px 14px}
+  aside h1 small{display:block;color:var(--ink-3);font-weight:400;font-size:11.5px}
+  .nav-btn{display:block;width:100%;text-align:left;background:none;border:none;
+    padding:9px 10px;border-radius:8px;color:var(--ink-2);font-weight:500}
+  .nav-btn:hover{background:var(--bg)}
+  .nav-btn.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+  .side-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}
+  .side-foot label{font-size:11.5px;color:var(--ink-3)}
+  main{margin-left:220px;padding:26px 30px;max-width:1080px}
+  header.page{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:18px;gap:12px;flex-wrap:wrap}
+  header.page h2{margin:0;font-size:19px}
+  header.page .sub{color:var(--ink-2)}
+
+  /* cards & tables */
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin-bottom:22px}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+  .card .k{font-size:12px;color:var(--ink-2)}
+  .card .v{font-size:26px;font-weight:650;letter-spacing:-.01em;margin-top:2px}
+  .panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    padding:16px 18px;margin-bottom:18px}
+  .panel h3{margin:0 0 10px;font-size:14.5px}
+  .panel h3 .hint{font-weight:400;color:var(--ink-3);font-size:12px}
+  table{width:100%;border-collapse:collapse}
+  th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-3);
+     text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}
+  td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:none}
+  tr.click{cursor:pointer}
+  tr.click:hover td{background:var(--bg)}
+  .empty{color:var(--ink-3);padding:14px 4px}
+
+  .chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600}
+  .chip.booked,.chip.rescheduled{background:var(--accent-soft);color:var(--accent)}
+  .chip.cancelled{background:#eceff2;color:var(--ink-2)}
+  .chip.completed{background:var(--ok-soft);color:var(--ok-ink)}
+  .chip.pending{background:var(--warn-soft);color:var(--warn-ink)}
+  .chip.yes{background:var(--ok-soft);color:var(--ok-ink)}
+  .chip.no{background:var(--danger-soft);color:var(--danger)}
+
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .field{margin-bottom:10px}
+  .field label{display:block;font-size:12px;color:var(--ink-2);margin-bottom:4px}
+  .muted{color:var(--ink-3);font-size:12.5px}
+  .note{background:var(--warn-soft);color:var(--warn-ink);border-radius:8px;
+    padding:8px 12px;font-size:12.5px;margin-top:10px}
+
+  /* login */
+  #login{min-height:100vh;display:flex;align-items:center;justify-content:center}
+  #login .box{background:var(--surface);border:1px solid var(--line);border-radius:14px;
+    padding:30px;width:360px}
+  #login h1{font-size:18px;margin:0 0 4px}
+  #login p{color:var(--ink-2);margin:0 0 18px}
+
+  /* toast */
+  #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);
+    background:var(--ink);color:#fff;padding:10px 18px;border-radius:10px;
+    opacity:0;transition:opacity .25s;pointer-events:none;max-width:70vw;z-index:50}
+  #toast.show{opacity:.96}
+  #toast.err{background:var(--danger)}
+
+  /* patient drawer */
+  #drawer{position:fixed;inset:0 0 0 auto;width:min(560px,94vw);background:var(--surface);
+    border-left:1px solid var(--line);box-shadow:-12px 0 30px rgba(20,30,40,.12);
+    transform:translateX(102%);transition:transform .22s;overflow-y:auto;z-index:40;padding:22px 24px}
+  #drawer.open{transform:none}
+  #drawer .close{float:right}
+  @media (max-width:760px){aside{position:static;width:auto;border-right:none;
+    border-bottom:1px solid var(--line)} main{margin-left:0;padding:18px}}
+</style>
+</head>
+<body>
+
+<div id="login">
+  <div class="box">
+    <h1>Staff Dashboard</h1>
+    <p>Clinic WhatsApp Assistant</p>
+    <div class="field"><label>Access token</label>
+      <input id="login-token" type="password" placeholder="INTERNAL_API_TOKEN" autocomplete="off">
+    </div>
+    <div class="field"><label>Your name <span class="muted">(recorded on entries you make)</span></label>
+      <input id="login-name" placeholder="e.g. Priya (reception)">
+    </div>
+    <button class="btn" id="login-btn" style="width:100%">Open dashboard</button>
+    <p id="login-err" class="muted" style="color:var(--danger);margin-top:10px"></p>
+  </div>
+</div>
+
+<div id="app">
+  <aside>
+    <h1>Clinic Assistant <small>staff dashboard</small></h1>
+    <button class="nav-btn" data-view="overview">Overview</button>
+    <button class="nav-btn" data-view="patients">Patients</button>
+    <button class="nav-btn" data-view="appointments">Appointments</button>
+    <button class="nav-btn" data-view="review">Review queue</button>
+    <div class="side-foot">
+      <div><label>Clinic</label><select id="clinic-select"></select></div>
+      <button class="btn ghost small" id="logout">Sign out</button>
+    </div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<div id="drawer"></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------ state */
+const S = {
+  token: localStorage.getItem("cb_token") || "",
+  staff: localStorage.getItem("cb_staff") || "",
+  clinics: [],
+  clinic: null,                    // selected clinic object
+  view: "overview",
+};
+
+/* ------------------------------------------------------------------ utils */
+const $ = (sel, el=document) => el.querySelector(sel);
+const $$ = (sel, el=document) => [...el.querySelectorAll(sel)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function toast(msg, isErr=false){
+  const t = $("#toast");
+  t.textContent = msg; t.className = isErr ? "show err" : "show";
+  clearTimeout(t._h); t._h = setTimeout(()=>{ t.className=""; }, 3200);
+}
+
+function fmt(iso, opts){
+  if(!iso) return "—";
+  return new Intl.DateTimeFormat("en-IN", Object.assign({
+    timeZone: S.clinic?.timezone || "Asia/Kolkata",
+    weekday:"short", day:"numeric", month:"short",
+    hour:"numeric", minute:"2-digit",
+  }, opts||{})).format(new Date(iso));
+}
+const fmtDate = iso => fmt(iso, {hour:undefined, minute:undefined});
+
+async function api(path, opts={}){
+  const headers = Object.assign({Authorization:"Bearer "+S.token}, opts.headers||{});
+  if(opts.json){ headers["Content-Type"]="application/json";
+                 opts.body = JSON.stringify(opts.json); }
+  const res = await fetch("/internal"+path, Object.assign({}, opts, {headers}));
+  if(res.status===401){ signOut(); throw new Error("Signed out: invalid token"); }
+  if(!res.ok){
+    let detail = res.statusText;
+    try{ detail = (await res.json()).detail || detail; }catch(e){}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+const qClinic = () => "clinic_whatsapp_number="+encodeURIComponent(S.clinic.whatsapp_number);
+
+/* ------------------------------------------------------------------ auth */
+async function signIn(){
+  S.token = $("#login-token").value.trim();
+  S.staff = $("#login-name").value.trim() || "dashboard";
+  $("#login-err").textContent = "";
+  try{
+    S.clinics = await api("/clinics");
+  }catch(e){
+    $("#login-err").textContent = e.message.includes("Signed out")
+      ? "That token was rejected." : e.message;
+    return;
+  }
+  if(!S.clinics.length){ $("#login-err").textContent =
+    "No clinics configured yet — run scripts/create_clinic.py first."; return; }
+  localStorage.setItem("cb_token", S.token);
+  localStorage.setItem("cb_staff", S.staff);
+  boot();
+}
+function signOut(){
+  localStorage.removeItem("cb_token");
+  S.token = "";
+  $("#app").style.display="none"; $("#login").style.display="flex";
+}
+
+function boot(){
+  $("#login").style.display="none"; $("#app").style.display="block";
+  const sel = $("#clinic-select");
+  sel.innerHTML = S.clinics.map((c,i)=>
+    `<option value="${i}">${esc(c.name)}</option>`).join("");
+  const saved = localStorage.getItem("cb_clinic");
+  const idx = Math.max(0, S.clinics.findIndex(c=>c.whatsapp_number===saved));
+  sel.value = String(idx); S.clinic = S.clinics[idx];
+  sel.onchange = () => { S.clinic = S.clinics[+sel.value];
+    localStorage.setItem("cb_clinic", S.clinic.whatsapp_number); show(S.view); };
+  show("overview");
+}
+
+/* ------------------------------------------------------------------ views */
+function show(view){
+  S.view = view;
+  $$(".nav-btn").forEach(b=>b.classList.toggle("active", b.dataset.view===view));
+  closeDrawer();
+  ({overview, patients, appointments, review})[view]();
+}
+
+function pageHeader(title, sub){
+  return `<header class="page"><h2>${esc(title)}</h2>
+          <span class="sub">${esc(sub||S.clinic.name)}</span></header>`;
+}
+
+/* --- overview --- */
+async function overview(){
+  const m = $("#main");
+  m.innerHTML = pageHeader("Overview") + `<p class="muted">Loading…</p>`;
+  let d;
+  try{ d = await api(`/overview?${qClinic()}`); }
+  catch(e){ m.innerHTML = pageHeader("Overview")+errBox(e); return; }
+  m.innerHTML = pageHeader("Overview") + `
+    <div class="cards">
+      <div class="card"><div class="k">Patients</div><div class="v">${d.patients}</div></div>
+      <div class="card"><div class="k">Appointments · next 7 days</div><div class="v">${d.upcoming_appointments_7d}</div></div>
+      <div class="card"><div class="k">Reminders queued</div><div class="v">${d.pending_reminders}</div></div>
+      <div class="card"><div class="k">Unanswered questions · 7 days</div><div class="v">${d.unmatched_7d}</div></div>
+    </div>
+    <div class="panel"><h3>Today &amp; tomorrow</h3>${apptTable(d.today)}</div>`;
+}
+
+/* --- patients --- */
+async function patients(){
+  const m = $("#main");
+  m.innerHTML = pageHeader("Patients") + `
+    <div class="panel"><div class="row">
+      <input id="pt-q" placeholder="Search name or phone…" style="max-width:320px">
+    </div></div>
+    <div class="panel" id="pt-list"><p class="muted">Loading…</p></div>`;
+  const load = async () => {
+    const q = $("#pt-q").value.trim();
+    const box = $("#pt-list");
+    try{
+      const rows = await api(`/patients?${qClinic()}${q?`&q=${encodeURIComponent(q)}`:""}`);
+      box.innerHTML = rows.length ? `<table>
+        <tr><th>Patient</th><th>First seen</th><th>Source</th><th>Next appointment</th></tr>
+        ${rows.map(p=>`<tr class="click" data-id="${p.id}">
+          <td><strong>${esc(p.name||"Unnamed")}</strong><br><span class="muted">${esc(p.phone)}</span></td>
+          <td>${fmtDate(p.created_at)}</td>
+          <td>${esc(p.source||"—")}${p.campaign?` / ${esc(p.campaign)}`:""}</td>
+          <td>${p.upcoming_appointment ? fmt(p.upcoming_appointment.slot_start) : "—"}</td>
+        </tr>`).join("")}</table>`
+        : `<p class="empty">No patients${q?" match that search":""} yet.</p>`;
+      $$("tr.click", box).forEach(tr=>tr.onclick=()=>openPatient(tr.dataset.id));
+    }catch(e){ box.innerHTML = errBox(e); }
+  };
+  $("#pt-q").oninput = () => { clearTimeout(patients._t); patients._t=setTimeout(load,250); };
+  load();
+}
+
+/* --- appointments --- */
+async function appointments(){
+  const m = $("#main");
+  m.innerHTML = pageHeader("Appointments", S.clinic.name+" · next 14 days")
+              + `<div class="panel"><p class="muted">Loading…</p></div>`;
+  try{
+    const rows = await api(`/appointments?${qClinic()}&days=14`);
+    m.lastElementChild.innerHTML = apptTable(rows, true);
+  }catch(e){ m.lastElementChild.innerHTML = errBox(e); }
+}
+
+function apptTable(rows, withOpen){
+  if(!rows.length) return `<p class="empty">Nothing scheduled.</p>`;
+  return `<table><tr><th>When</th><th>Patient</th><th>Status</th>${withOpen?"<th></th>":""}</tr>
+    ${rows.map(r=>`<tr>
+      <td>${fmt(r.appointment.slot_start)}</td>
+      <td><strong>${esc(r.patient.name||"Unnamed")}</strong>
+          <span class="muted">· ${esc(r.patient.phone)}</span></td>
+      <td><span class="chip ${esc(r.appointment.status)}">${esc(r.appointment.status)}</span></td>
+      ${withOpen?`<td><button class="btn ghost small" onclick="openPatient('${r.patient.id}')">Open</button></td>`:""}
+    </tr>`).join("")}</table>`;
+}
+
+/* --- review queue --- */
+async function review(){
+  const m = $("#main");
+  m.innerHTML = pageHeader("Review queue",
+      "Messages the bot couldn't answer — reply from the patient's page")
+    + `<div class="panel"><p class="muted">Loading…</p></div>`;
+  try{
+    const rows = await api(`/unmatched?${qClinic()}`);
+    m.lastElementChild.innerHTML = rows.length ? `<table>
+      <tr><th>When</th><th>From</th><th>Message</th></tr>
+      ${rows.map(r=>`<tr><td style="white-space:nowrap">${fmt(r.created_at)}</td>
+        <td>${esc(r.patient_phone||"?")}</td><td>${esc(r.text)}</td></tr>`).join("")}
+      </table>`
+      : `<p class="empty">Queue is empty — the bot answered everything.</p>`;
+  }catch(e){ m.lastElementChild.innerHTML = errBox(e); }
+}
+
+const errBox = e => `<p class="empty" style="color:var(--danger)">${esc(e.message)}</p>`;
+
+/* ------------------------------------------------------------ patient drawer */
+function closeDrawer(){ $("#drawer").classList.remove("open"); }
+
+async function openPatient(id){
+  const d = $("#drawer");
+  d.innerHTML = `<p class="muted">Loading…</p>`; d.classList.add("open");
+  let x;
+  try{ x = await api(`/patients/${id}?${qClinic()}`); }
+  catch(e){ d.innerHTML = errBox(e); return; }
+  const p = x.patient;
+  d.innerHTML = `
+    <button class="btn ghost small close" onclick="closeDrawer()">Close ✕</button>
+    <h2 style="margin:0">${esc(p.name||"Unnamed patient")}</h2>
+    <p class="muted" style="margin:4px 0 2px">${esc(p.phone)} · first seen ${fmtDate(p.created_at)}
+      ${p.source?` · via ${esc(p.source)}${p.campaign?"/"+esc(p.campaign):""}`:""}</p>
+    <p style="margin:6px 0 14px">
+      <span class="chip ${x.has_service_consent?"yes":"no"}">
+        ${x.has_service_consent?"Consent on record":"No active consent"}</span></p>
+
+    <div class="panel"><h3>Send a message</h3>
+      <div class="field"><textarea id="msg-text" rows="3"
+        placeholder="e.g. Your report is ready — you can collect it after 5 pm."></textarea></div>
+      <button class="btn" id="msg-send">Send WhatsApp message</button>
+      <div class="note">WhatsApp delivers staff messages only within 24 h of the
+        patient's last message. If it's been longer, ask them to message the
+        clinic number first.</div>
+    </div>
+
+    <div class="panel"><h3>Send a report file <span class="hint">PDF / JPG / PNG, max 10 MB</span></h3>
+      <div class="field"><input type="file" id="rep-file" accept=".pdf,.jpg,.jpeg,.png"></div>
+      <div class="field"><input id="rep-caption" placeholder="Caption (optional)"></div>
+      <button class="btn" id="rep-send">Send report</button>
+    </div>
+
+    <div class="panel"><h3>Appointments</h3>
+      ${x.appointments.length ? `<table><tr><th>When</th><th>Status</th></tr>
+        ${x.appointments.map(a=>`<tr><td>${fmt(a.slot_start)}</td>
+          <td><span class="chip ${esc(a.status)}">${esc(a.status)}</span></td></tr>`).join("")}
+        </table>` : `<p class="empty">None yet.</p>`}
+    </div>
+
+    <div class="panel"><h3>Medicine regimens</h3>
+      ${x.regimens.length ? `<table><tr><th>Medicine</th><th>Times</th><th>Runs</th><th></th></tr>
+        ${x.regimens.map(r=>`<tr>
+          <td><strong>${esc(r.medicine_name)}</strong> ${esc(r.dose)}
+              ${r.note?`<br><span class="muted">${esc(r.note)}</span>`:""}</td>
+          <td>${r.times.map(esc).join(", ")}</td>
+          <td>${esc(r.start_date)} → ${esc(r.end_date||"open")}</td>
+          <td><button class="btn ghost small" data-end="${r.id}">End</button></td>
+        </tr>`).join("")}</table>` : `<p class="empty">None.</p>`}
+      <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Add regimen</summary>
+        <div style="margin-top:10px">
+          <div class="grid2">
+            <div class="field"><label>Medicine</label><input id="rg-name"></div>
+            <div class="field"><label>Dose</label><input id="rg-dose" placeholder="500 mg"></div>
+          </div>
+          <div class="field"><label>Times (24h, comma-separated)</label>
+            <input id="rg-times" placeholder="09:00, 21:00"></div>
+          <div class="grid2">
+            <div class="field"><label>Start date</label><input id="rg-start" type="date"></div>
+            <div class="field"><label>End date (optional)</label><input id="rg-end" type="date"></div>
+          </div>
+          <div class="field"><label>Note shown in reminders (optional)</label>
+            <input id="rg-note" placeholder="Take with food"></div>
+          <button class="btn" id="rg-add">Add & schedule reminders</button>
+        </div>
+      </details>
+    </div>
+
+    <div class="panel"><h3>Queued reminders</h3>
+      ${x.pending_reminders.length ? `<table><tr><th>Kind</th><th>Goes out</th></tr>
+        ${x.pending_reminders.map(r=>`<tr><td>${esc(r.kind)}
+          <span class="chip pending">pending</span></td><td>${fmt(r.send_at)}</td></tr>`).join("")}
+        </table>` : `<p class="empty">Nothing queued.</p>`}
+    </div>`;
+
+  /* actions */
+  $("#msg-send").onclick = async (ev)=>{
+    const text = $("#msg-text").value.trim();
+    if(!text) return toast("Type the message first", true);
+    await action(ev.target, () =>
+      api("/messages", {method:"POST", json:{
+        clinic_whatsapp_number:S.clinic.whatsapp_number, patient_phone:p.phone, text}}),
+      "Message sent");
+  };
+  $("#rep-send").onclick = async (ev)=>{
+    const f = $("#rep-file").files[0];
+    if(!f) return toast("Choose a file first", true);
+    const fd = new FormData();
+    fd.append("clinic_whatsapp_number", S.clinic.whatsapp_number);
+    fd.append("patient_phone", p.phone);
+    fd.append("caption", $("#rep-caption").value.trim());
+    fd.append("file", f);
+    await action(ev.target, () =>
+      api("/reports", {method:"POST", body:fd}), "Report sent");
+  };
+  $("#rg-add").onclick = async (ev)=>{
+    const times = $("#rg-times").value.split(",").map(s=>s.trim()).filter(Boolean);
+    const body = {
+      clinic_whatsapp_number:S.clinic.whatsapp_number, patient_phone:p.phone,
+      medicine_name:$("#rg-name").value.trim(), dose:$("#rg-dose").value.trim(),
+      times, start_date:$("#rg-start").value, end_date:$("#rg-end").value||null,
+      note:$("#rg-note").value.trim()||null, entered_by:S.staff,
+    };
+    if(!body.medicine_name||!body.dose||!times.length||!body.start_date)
+      return toast("Medicine, dose, times and start date are required", true);
+    await action(ev.target, () => api("/regimens",{method:"POST", json:body}),
+      "Regimen added — reminders scheduled", ()=>openPatient(id));
+  };
+  $$("button[data-end]", d).forEach(b=>b.onclick = async ()=>{
+    if(!confirm("End this regimen? Future reminders will be cancelled.")) return;
+    await action(b, () => api(`/regimens/${b.dataset.end}/end`,{method:"POST",
+      json:{clinic_whatsapp_number:S.clinic.whatsapp_number}}),
+      "Regimen ended", ()=>openPatient(id));
+  });
+}
+
+async function action(btn, run, okMsg, after){
+  btn.disabled = true;
+  try{ await run(); toast(okMsg); if(after) after(); }
+  catch(e){ toast(e.message, true); }
+  finally{ btn.disabled = false; }
+}
+
+/* ------------------------------------------------------------------ wiring */
+$("#login-btn").onclick = signIn;
+$("#login-token").addEventListener("keydown", e=>{ if(e.key==="Enter") signIn(); });
+$("#logout").onclick = signOut;
+$$(".nav-btn").forEach(b=>b.onclick=()=>show(b.dataset.view));
+$("#login-name").value = S.staff;
+if(S.token){
+  api("/clinics").then(cs=>{ S.clinics=cs; if(cs.length) boot(); })
+                 .catch(()=>{ /* stay on login */ });
+}
+</script>
+</body>
+</html>

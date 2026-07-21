@@ -49,6 +49,15 @@
 
 Sizes are rough: **S** = under an hour of agent work, **M** = a focused session, **L** = consider splitting further if it turns out that big.
 
+> **2026-07-21 — out-of-band improvement pass** (user-requested, logged as
+> "Session 9" in CHANGELOG.md but distinct from the table's Session 9 spec):
+> Redis removed (SQLite + in-memory + one worker is now the blessed infra),
+> combined `logs/bot.log`, tappable list/button menus, optional Gemini
+> intent fallback, and a staff dashboard with report-file sending
+> (`/internal/reports` → `media/` → WhatsApp media). This pre-builds chunks
+> of table-Sessions 9/10 — when running those, first reconcile their specs
+> against what now exists.
+
 ---
 
 ## 2. Session specs

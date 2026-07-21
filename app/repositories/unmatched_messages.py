@@ -2,8 +2,9 @@
 miss, read when tuning the keyword rules / building the v2 eval set.
 """
 import uuid
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import UnmatchedMessage
@@ -40,3 +41,15 @@ def list_unmatched(
             .limit(limit)
         ).scalars()
     )
+
+
+def count_since(session: Session, *, clinic_id: uuid.UUID, since: datetime) -> int:
+    """Dashboard overview card (Session 9)."""
+    return session.execute(
+        select(func.count())
+        .select_from(UnmatchedMessage)
+        .where(
+            UnmatchedMessage.clinic_id == clinic_id,
+            UnmatchedMessage.created_at >= since,
+        )
+    ).scalar_one()

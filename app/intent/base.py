@@ -17,6 +17,7 @@ class Intent(str, enum.Enum):
     SERVICES = "services"    # → menu item 3 data
     THANKS = "thanks"        # thanks / bye — polite close
     RECEPTION = "reception"  # wants a human → menu item 6 flow
+    BOOKING = "booking"      # wants an appointment → menu item 1 flow (Session 9)
 
 
 class IntentClassifier(ABC):

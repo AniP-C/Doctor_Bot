@@ -9,6 +9,20 @@ from dataclasses import dataclass, field
 
 
 @dataclass
+class Option:
+    """One tappable choice on an outbound message (Session 9).
+
+    `id` is what routing sees when the patient taps it — always a menu
+    digit ("1".."6", "0" for back) so a tap and a typed number take the
+    exact same code path. WhatsApp limits: title ≤ 24 chars (list row) /
+    ≤ 20 (button), description ≤ 72 chars.
+    """
+    id: str
+    title: str
+    description: str | None = None
+
+
+@dataclass
 class InboundMessage:
     """A provider-neutral inbound message.
 
@@ -24,6 +38,9 @@ class InboundMessage:
     # Twilio: the `To` field; Meta: the receiving number's display number.
     recipient: str = ""
     media_urls: list[str] = field(default_factory=list)
+    # Id of the tapped button/list row when the message is an interactive
+    # reply (Session 9). None for ordinary typed messages.
+    interactive_id: str | None = None
     raw: dict = field(default_factory=dict)       # original payload, kept for debugging
 
 
@@ -32,6 +49,27 @@ class OutboundMessage:
     """A provider-neutral outbound message."""
     to: str                                       # E.164, no channel prefix
     text: str
+    # Tappable choices. Adapters render these natively (WhatsApp list /
+    # quick-reply buttons) and MUST fall back to as_plain_text() when the
+    # provider can't — typed numbers always work either way.
+    options: list[Option] = field(default_factory=list)
+    # Publicly fetchable URLs (report PDFs etc. — Session 9 staff sends).
+    media_urls: list[str] = field(default_factory=list)
+
+    def as_plain_text(self) -> str:
+        """The numbered-text rendering of this message — the universal
+        fallback every provider (and every test) can rely on."""
+        if not self.options:
+            return self.text
+        lines = [self.text, ""]
+        for option in self.options:
+            if option.description:
+                lines.append(f"{option.id}. {option.title} — {option.description}")
+            else:
+                lines.append(f"{option.id}. {option.title}")
+        lines.append("")
+        lines.append("Reply with a number.")
+        return "\n".join(lines)
 
 
 class MessagingChannel(ABC):

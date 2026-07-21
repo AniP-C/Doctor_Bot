@@ -1,4 +1,4 @@
-"""Conversation state (Session 3).
+"""Conversation state (Session 3; simplified in Session 9).
 
 WhatsApp is stateless per message, so multi-step flows (booking, reschedule,
 "type your message for reception") need explicit state between messages:
@@ -9,24 +9,21 @@ keyed by (clinic_id, phone) and expiring after CONVERSATION_TTL_HOURS so
 abandoned conversations don't linger (expired state = the patient is simply
 re-greeted with the menu).
 
-Two implementations behind one interface:
-- RedisConversationStore — the real one; safe across workers/processes.
-- InMemoryConversationStore — single-process only, for dev machines without
-  Redis and for unit tests. Selected via CONVERSATION_STORE=memory.
-
-State is throwaway navigation position, NOT patient data: losing it is a
-UX hiccup (menu re-shown), never data loss. Anything that matters
-(patients, consent, appointments) lives in Postgres.
+ADR (Session 9): in-memory only. Redis was removed on purpose — the target
+scale (tens of clinics, one uvicorn worker) doesn't need it, and one less
+service means one less thing to install, run, and debug. State is throwaway
+navigation position, NOT patient data: losing it on a restart is a UX hiccup
+(menu re-shown), never data loss. Anything that matters (patients, consent,
+appointments) lives in the database. If the app ever genuinely needs
+multiple worker processes, reintroduce a shared store behind this same
+interface.
 """
-import json
 import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Callable
-
-import redis
 
 from app.config import settings
 
@@ -56,31 +53,10 @@ class ConversationStore(ABC):
     def clear(self, clinic_id: uuid.UUID, phone_e164: str) -> None: ...
 
 
-class RedisConversationStore(ConversationStore):
-    def __init__(self, client: redis.Redis, *, ttl_seconds: int | None = None):
-        self._redis = client
-        self._ttl = ttl_seconds or settings.conversation_ttl_hours * 3600
-
-    def get(self, clinic_id: uuid.UUID, phone_e164: str) -> ConversationState | None:
-        raw = self._redis.get(_key(clinic_id, phone_e164))
-        if raw is None:
-            return None
-        data = json.loads(raw)
-        return ConversationState(state=data["state"], context=data.get("context", {}))
-
-    def set(
-        self, clinic_id: uuid.UUID, phone_e164: str, state: ConversationState
-    ) -> None:
-        payload = json.dumps({"state": state.state, "context": state.context})
-        self._redis.set(_key(clinic_id, phone_e164), payload, ex=self._ttl)
-
-    def clear(self, clinic_id: uuid.UUID, phone_e164: str) -> None:
-        self._redis.delete(_key(clinic_id, phone_e164))
-
-
 class InMemoryConversationStore(ConversationStore):
-    """Process-local fallback with the same TTL semantics. Fine for a
-    single-worker dev run and tests; never for multi-worker deployments."""
+    """Process-local store with TTL semantics. Correct for the single-worker
+    deployment this app targets; a multi-worker deployment would need a
+    shared implementation behind the same interface."""
 
     def __init__(
         self,
@@ -113,9 +89,4 @@ class InMemoryConversationStore(ConversationStore):
 
 @lru_cache
 def get_conversation_store() -> ConversationStore:
-    kind = settings.conversation_store.lower()
-    if kind == "redis":
-        return RedisConversationStore(redis.Redis.from_url(settings.redis_url))
-    if kind == "memory":
-        return InMemoryConversationStore()
-    raise ValueError(f"Unknown CONVERSATION_STORE: {settings.conversation_store!r}")
+    return InMemoryConversationStore()

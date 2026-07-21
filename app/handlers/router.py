@@ -29,6 +29,7 @@ from app.conversation import ConversationState, ConversationStore, get_conversat
 from app.db import get_session_factory, tenant_session
 from app.handlers import booking, clinic_info, menu
 from app.handlers.identity import ensure_patient
+from app.handlers.reply import Reply
 from app.handlers.source_token import parse_source_token
 from app.intent import Intent, get_intent_classifier
 from app.models import Clinic, Patient
@@ -69,6 +70,10 @@ def handle_message(
         )
         return
 
+    # A tapped button/list row carries an id (Session 9) — always a menu
+    # digit, so taps and typed numbers route identically.
+    routed_text = msg.interactive_id or token.cleaned_text
+
     with tenant_session(clinic.id, session_factory=factory) as session:
         patient, is_new = ensure_patient(
             session, clinic_id=clinic.id, msg=msg, token=token
@@ -80,13 +85,26 @@ def handle_message(
             patient=patient,
             is_new=is_new,
             current=current,
-            text=token.cleaned_text,
+            text=routed_text,
             msg=msg,
         )
+    if isinstance(reply, str):
+        reply = Reply(reply)
 
     # Unit of work committed (consent/audit on record) — now the outside world.
+    # One line per message in logs/bot.log: who, where they were, where they
+    # ended up. States (not bodies) are the debugging breadcrumb.
+    logger.info(
+        "%s @ %s: %s -> %s",
+        msg.sender,
+        clinic.name,
+        current.state if current else "(first contact/expired)",
+        next_state.state,
+    )
     store.set(clinic.id, msg.sender, next_state)
-    channel.send(OutboundMessage(to=msg.sender, text=reply))
+    channel.send(
+        OutboundMessage(to=msg.sender, text=reply.text, options=reply.options)
+    )
 
 
 def _route(
@@ -98,17 +116,25 @@ def _route(
     current: ConversationState | None,
     text: str,
     msg: InboundMessage,
-) -> tuple[str, ConversationState]:
+) -> tuple[Reply | str, ConversationState]:
     """FSM step: (current state, input) → (reply, next state). May write
     (audit, appointments, …) on the open tenant session."""
     # First contact, or state expired (48h TTL): greet and (re)show the menu.
-    # The message text itself is NOT treated as a menu choice here — the
-    # patient wasn't looking at a menu when they typed it.
+    # The message text is NOT treated as a menu choice here — the patient
+    # wasn't looking at a menu when they typed it. But if it's a question we
+    # can answer (e.g. "doctor ki timing kya hai"), answer it above the menu
+    # instead of ignoring it (Session 9).
     if is_new or current is None:
-        return (
-            menu.greeting(clinic.name, is_new=is_new, patient_name=patient.name),
-            ConversationState(MAIN_MENU),
-        )
+        greeting = menu.greeting(clinic.name, is_new=is_new, patient_name=patient.name)
+        intent = get_intent_classifier().classify(text) if text else None
+        if intent in (Intent.TIMINGS, Intent.SERVICES):
+            item = "timings" if intent is Intent.TIMINGS else "services"
+            answer = _profile_reply(session, clinic, item)
+            return (
+                Reply(f"{answer}\n\n{greeting.text}", greeting.options),
+                ConversationState(MAIN_MENU),
+            )
+        return greeting, ConversationState(MAIN_MENU)
 
     if current.state in _BOOKING_STATES:
         return _BOOKING_STATES[current.state](
@@ -130,10 +156,7 @@ def _route(
 
     if current.state == MAIN_MENU:
         if menu.is_help(text):
-            return (
-                "What would you like to do?\n" + menu.MENU_TEXT,
-                ConversationState(MAIN_MENU),
-            )
+            return menu.menu_reply(), ConversationState(MAIN_MENU)
         choice = menu.match_choice(text)
         if choice == "1":
             return booking.start(session, clinic, patient)
@@ -150,25 +173,29 @@ def _route(
         if choice is not None:
             return menu.STUB_REPLIES[choice], ConversationState(MAIN_MENU)
 
-        # Session 5: free-text intent fallback — deterministic rules only
-        # (no LLM in the chat path; v2 swaps the classifier, not the router).
+        # Session 5: free-text intent fallback — rules first, optional LLM
+        # behind them (Session 9). The router only sees the Intent enum.
         intent = get_intent_classifier().classify(text)
+        logger.info(
+            "Free text (%d chars) -> %s",
+            len(text),
+            intent.value if intent else "unmatched (saved for review)",
+        )
         if intent is Intent.TIMINGS:
             return _profile_reply(session, clinic, "timings"), ConversationState(MAIN_MENU)
         if intent is Intent.SERVICES:
             return _profile_reply(session, clinic, "services"), ConversationState(MAIN_MENU)
+        if intent is Intent.BOOKING:
+            return booking.start(session, clinic, patient)
         if intent is Intent.RECEPTION:
             return menu.RECEPTION_PROMPT, ConversationState(AWAITING_RECEPTION_MESSAGE)
         if intent is Intent.GREETING:
-            return (
-                "What would you like to do?\n" + menu.MENU_TEXT,
-                ConversationState(MAIN_MENU),
-            )
+            return menu.menu_reply(), ConversationState(MAIN_MENU)
         if intent is Intent.THANKS:
             return menu.THANKS_REPLY, ConversationState(MAIN_MENU)
 
         # Truly unmatched: log it (the review queue that tunes the rules and
-        # feeds the v2 LLM classifier), then point back at the menu.
+        # the LLM prompt), then point back at the menu.
         if text:
             unmatched_messages.log_unmatched(
                 session,
@@ -177,7 +204,7 @@ def _route(
                 text=text,
                 message_id=msg.message_id,
             )
-        return menu.FALLBACK_TEXT, ConversationState(MAIN_MENU)
+        return menu.fallback_reply(), ConversationState(MAIN_MENU)
 
     # Unknown/corrupt state (e.g. a state removed by a later deploy):
     # self-heal by re-greeting rather than crashing the conversation.

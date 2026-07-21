@@ -23,8 +23,10 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.channels.base import Option
 from app.config import settings
 from app.conversation import ConversationState
+from app.handlers.reply import Reply
 from app.models import Appointment, Clinic, Patient
 from app.repositories import appointments, audit, clinic_profiles, reminders
 from app.scheduling.slots import SLOT_MINUTES, generate_slots
@@ -57,18 +59,24 @@ def _fmt_slot(dt_utc, tz: ZoneInfo) -> str:
     return f"{local.strftime('%a %d %b')}, {hour12}:{local.minute:02d} {suffix}"
 
 
-def _slot_list_reply(header: str, slot_isos: list[str], tz: ZoneInfo) -> str:
-    lines = [header, ""]
-    for i, iso in enumerate(slot_isos, start=1):
-        lines.append(f"{i}. {_fmt_slot(datetime.fromisoformat(iso), tz)}")
-    lines.append("")
-    lines.append("Reply with a number to pick a slot, or 0 to go back.")
-    return "\n".join(lines)
+def _slot_list_reply(header: str, slot_isos: list[str], tz: ZoneInfo) -> Reply:
+    """Tappable slot list; ids are positional digits ("0" = back), so typed
+    numbers behave identically (slot titles stay ≤ 24 chars for WhatsApp)."""
+    options = [
+        Option(str(i), _fmt_slot(datetime.fromisoformat(iso), tz))
+        for i, iso in enumerate(slot_isos, start=1)
+    ]
+    options.append(Option("0", "Back to menu"))
+    return Reply(header, options)
+
+
+def _confirm_reply(question: str) -> Reply:
+    return Reply(question, [Option("1", "Yes"), Option("2", "No, pick another")])
 
 
 def _pick_slot_state(
     session: Session, clinic: Clinic, *, mode: str, appointment_id: str | None, header: str
-) -> tuple[str, ConversationState]:
+) -> tuple[Reply | str, ConversationState]:
     now = utcnow()
     profile = clinic_profiles.get_profile(session, clinic_id=clinic.id)
     if profile is None or not profile.timings:
@@ -93,7 +101,9 @@ def _pick_slot_state(
     return reply, ConversationState(BOOKING_PICK_SLOT, context)
 
 
-def start(session: Session, clinic: Clinic, patient: Patient) -> tuple[str, ConversationState]:
+def start(
+    session: Session, clinic: Clinic, patient: Patient
+) -> tuple[Reply | str, ConversationState]:
     """Menu item 1: manage the existing appointment if there is one,
     otherwise offer slots."""
     existing = appointments.get_upcoming_for_patient(
@@ -101,10 +111,14 @@ def start(session: Session, clinic: Clinic, patient: Patient) -> tuple[str, Conv
     )
     if existing is not None:
         tz = ZoneInfo(clinic.timezone)
-        reply = (
+        reply = Reply(
             f"You already have an appointment on "
-            f"{_fmt_slot(existing.slot_start, tz)}.\n"
-            "1. Reschedule\n2. Cancel it\n3. Keep it"
+            f"{_fmt_slot(existing.slot_start, tz)}.",
+            [
+                Option("1", "Reschedule"),
+                Option("2", "Cancel it"),
+                Option("3", "Keep it"),
+            ],
         )
         return reply, ConversationState(
             BOOKING_MANAGE, {"appointment_id": str(existing.id)}
@@ -116,7 +130,7 @@ def start(session: Session, clinic: Clinic, patient: Patient) -> tuple[str, Conv
 
 def handle_pick_slot(
     session: Session, clinic: Clinic, patient: Patient, text: str, context: dict
-) -> tuple[str, ConversationState]:
+) -> tuple[Reply | str, ConversationState]:
     choice = text.strip()
     if choice == "0":
         return BACK_TO_MENU_TEXT, ConversationState(MAIN_MENU)
@@ -124,21 +138,19 @@ def handle_pick_slot(
     if not choice.isdigit() or not (1 <= int(choice) <= len(slot_isos)):
         tz = ZoneInfo(clinic.timezone)
         return (
-            _slot_list_reply(
-                "Please reply with one of these numbers:", slot_isos, tz
-            ),
+            _slot_list_reply("Please pick one of these slots:", slot_isos, tz),
             ConversationState(BOOKING_PICK_SLOT, context),
         )
     chosen = slot_isos[int(choice) - 1]
     tz = ZoneInfo(clinic.timezone)
     verb = "Book" if context.get("mode") == "book" else "Move your appointment to"
-    reply = f"{verb} {_fmt_slot(datetime.fromisoformat(chosen), tz)}?\n1. Yes\n2. No"
+    reply = _confirm_reply(f"{verb} {_fmt_slot(datetime.fromisoformat(chosen), tz)}?")
     return reply, ConversationState(BOOKING_CONFIRM, {**context, "chosen": chosen})
 
 
 def handle_confirm(
     session: Session, clinic: Clinic, patient: Patient, text: str, context: dict
-) -> tuple[str, ConversationState]:
+) -> tuple[Reply | str, ConversationState]:
     answer = text.strip().lower()
     if answer in {"2", "no", "n", "nahi"}:
         return _pick_slot_state(
@@ -150,7 +162,7 @@ def handle_confirm(
         )
     if answer not in {"1", "yes", "y", "haan", "ha"}:
         return (
-            "Please reply 1 to confirm or 2 to pick another slot.",
+            _confirm_reply("Please confirm your slot:"),
             ConversationState(BOOKING_CONFIRM, context),
         )
 
@@ -222,7 +234,7 @@ def handle_confirm(
 
 def handle_manage(
     session: Session, clinic: Clinic, patient: Patient, text: str, context: dict
-) -> tuple[str, ConversationState]:
+) -> tuple[Reply | str, ConversationState]:
     choice = text.strip()
     appointment_id = context.get("appointment_id")
     if choice == "1":
