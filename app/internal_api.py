@@ -23,15 +23,20 @@ from app.channels.factory import get_channel
 from app.config import settings
 from app.db import get_session_factory, tenant_session
 from app.repositories import (
+    adherence,
     audit,
     clinics,
     consents,
+    follow_ups as follow_ups_repo,
+    instruction_hints,
     patients,
+    prescriptions as prescriptions_repo,
     regimens,
     reminders,
     unmatched_messages,
 )
 from app.repositories import appointments as appointments_repo
+from app.repositories.patients import PhoneInUse
 from app.scheduling.medicine import schedule_regimen_reminders
 from app.timeutil import ensure_utc, utcnow
 
@@ -82,10 +87,12 @@ class RegimenCreate(BaseModel):
     clinic_whatsapp_number: str
     patient_phone: str
     medicine_name: str = Field(min_length=1, max_length=128)
-    dose: str = Field(min_length=1, max_length=64)
+    # Optional since Session 9 (clinics dropped the mandatory mg field).
+    dose: str | None = Field(default=None, max_length=64)
     times: list[str] = Field(min_length=1, max_length=8)
     start_date: date
     end_date: date | None = None
+    # Instruction note = the selected chips joined verbatim (never AI-made).
     note: str | None = Field(default=None, max_length=500)
     entered_by: str = Field(min_length=1, max_length=64)
 
@@ -133,7 +140,7 @@ def create_regimen(body: RegimenCreate, factory=Depends(get_db_factory)) -> dict
             clinic_id=clinic.id,
             patient_id=patient.id,
             medicine_name=body.medicine_name,
-            dose=body.dose,
+            dose=(body.dose or None),
             times=body.times,
             start_date=body.start_date,
             end_date=body.end_date,
@@ -203,6 +210,7 @@ def _patient_json(patient) -> dict:
         "id": str(patient.id),
         "phone": patient.phone_e164,
         "name": patient.name,
+        "age": patient.age,
         "source": patient.source,
         "campaign": patient.campaign,
         "created_at": _iso(patient.created_at),
@@ -298,6 +306,7 @@ def patient_detail(
         patient = patients.get_patient(session, clinic_id=clinic.id, patient_id=pid)
         if patient is None:
             raise HTTPException(status_code=404, detail="Unknown patient")
+        today_local = datetime.now(ZoneInfo(clinic.timezone)).date()
         return {
             "patient": _patient_json(patient),
             "has_service_consent": consents.has_active_consent(
@@ -305,6 +314,9 @@ def patient_detail(
                 clinic_id=clinic.id,
                 patient_id=patient.id,
                 consent_type="service",
+            ),
+            "adherence": adherence.summary_for_patient(
+                session, clinic_id=clinic.id, patient_id=patient.id
             ),
             "appointments": [
                 _appointment_json(a)
@@ -322,8 +334,39 @@ def patient_detail(
                     "end_date": str(r.end_date) if r.end_date else None,
                     "note": r.note,
                     "entered_by": r.entered_by,
+                    # Active = open-ended or not yet past its end date.
+                    "status": (
+                        "active"
+                        if (r.end_date is None or r.end_date >= today_local)
+                        else "past"
+                    ),
                 }
                 for r in regimens.list_for_patient(
+                    session, clinic_id=clinic.id, patient_id=patient.id
+                )
+            ],
+            "prescriptions": [
+                {
+                    "id": str(p.id),
+                    "text": p.text,
+                    "has_attachment": p.attachment_path is not None,
+                    "entered_by": p.entered_by,
+                    "created_at": _iso(p.created_at),
+                }
+                for p in prescriptions_repo.list_for_patient(
+                    session, clinic_id=clinic.id, patient_id=patient.id
+                )
+            ],
+            "follow_ups": [
+                {
+                    "id": str(f.id),
+                    "due_date": str(f.due_date) if f.due_date else None,
+                    "note": f.note,
+                    "status": f.status,
+                    "entered_by": f.entered_by,
+                    "created_at": _iso(f.created_at),
+                }
+                for f in follow_ups_repo.list_for_patient(
                     session, clinic_id=clinic.id, patient_id=patient.id
                 )
             ],
@@ -414,6 +457,38 @@ def _sendable_patient(session, clinic, patient_phone: str):
     return patient
 
 
+def _resolve_patient_by_id(session, clinic, patient_id: str):
+    try:
+        pid = uuid_mod.UUID(patient_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Unknown patient")
+    patient = patients.get_patient(session, clinic_id=clinic.id, patient_id=pid)
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Unknown patient")
+    return patient
+
+
+async def _store_optional_upload(file: UploadFile | None) -> str | None:
+    """Validate + store an optional upload under media/ with an unguessable
+    UUID name; return the stored name, or None when no file was sent. The
+    uploaded filename is PHI — never stored, logged, or echoed."""
+    if file is None or not file.filename:
+        return None
+    extension = Path(file.filename).suffix.lower()
+    if extension not in ALLOWED_REPORT_EXTENSIONS:
+        raise HTTPException(
+            status_code=415,
+            detail=f"Allowed file types: {', '.join(sorted(ALLOWED_REPORT_EXTENSIONS))}",
+        )
+    data = await file.read()
+    if len(data) > MAX_REPORT_BYTES:
+        raise HTTPException(status_code=413, detail="File too large (max 10 MB)")
+    stored_name = f"{uuid_mod.uuid4().hex}{extension}"
+    MEDIA_DIR.mkdir(exist_ok=True)
+    (MEDIA_DIR / stored_name).write_bytes(data)
+    return stored_name
+
+
 @router.post("/messages", dependencies=[Depends(require_internal_token)])
 def send_staff_message(
     body: StaffMessage,
@@ -442,54 +517,184 @@ def send_staff_message(
         return {"message_sid": sid}
 
 
+REPORT_READY_TEXT = (
+    "Your report from {clinic} is ready. Please visit or contact the clinic "
+    "to collect it. (For your privacy, reports aren't sent over WhatsApp.)"
+)
+
+
 @router.post("/reports", dependencies=[Depends(require_internal_token)])
-async def send_report(
+async def notify_report_ready(
     clinic_whatsapp_number: str = Form(...),
     patient_phone: str = Form(...),
-    caption: str = Form(""),
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(default=None),
     factory=Depends(get_db_factory),
     channel=Depends(get_messaging_channel),
 ) -> dict:
-    """Upload a report file and send it to the patient on WhatsApp.
+    """Report-ready DOORBELL, not delivery (master plan §2, guardrail #1).
 
-    The file is stored under media/ with an unguessable name and served via
-    PUBLIC_BASE_URL/media/… so the provider can fetch it. The filename the
-    staff uploaded is treated as PHI: it is not stored, logged, or audited.
+    A clinical result must NEVER travel in the WhatsApp body, so this only
+    ever sends a "your report is ready" notification — never the file or any
+    content. An optional file is stored privately under media/ for the
+    clinic's own record (and a future authenticated portal); it is not linked
+    in the message. The uploaded filename is PHI: never stored/logged/echoed.
     """
     clinic = _resolve_clinic(factory, clinic_whatsapp_number)
-    extension = Path(file.filename or "").suffix.lower()
-    if extension not in ALLOWED_REPORT_EXTENSIONS:
-        raise HTTPException(
-            status_code=415,
-            detail=f"Allowed file types: {', '.join(sorted(ALLOWED_REPORT_EXTENSIONS))}",
-        )
-    data = await file.read()
-    if len(data) > MAX_REPORT_BYTES:
-        raise HTTPException(status_code=413, detail="File too large (max 10 MB)")
-    if not settings.public_base_url:
-        raise HTTPException(
-            status_code=409,
-            detail="PUBLIC_BASE_URL must be set so WhatsApp can fetch the file",
-        )
-
+    stored_name = await _store_optional_upload(file)
     with tenant_session(clinic.id, session_factory=factory) as session:
         patient = _sendable_patient(session, clinic, patient_phone)
-
-        stored_name = f"{uuid_mod.uuid4().hex}{extension}"
-        MEDIA_DIR.mkdir(exist_ok=True)
-        (MEDIA_DIR / stored_name).write_bytes(data)
-        url = f"{settings.public_base_url.rstrip('/')}/media/{stored_name}"
-
-        text = caption.strip() or f"Your report from {clinic.name} is attached."
         sid = channel.send(
-            OutboundMessage(to=patient.phone_e164, text=text, media_urls=[url])
+            OutboundMessage(
+                to=patient.phone_e164,
+                text=REPORT_READY_TEXT.format(clinic=clinic.name),
+            )
         )
         audit.log_event(
             session,
             clinic_id=clinic.id,
             patient_id=patient.id,
-            event_type="report_sent",
-            payload={"message_sid": sid, "stored_name": stored_name},
+            event_type="report_ready_notified",
+            payload={"message_sid": sid, "has_file": stored_name is not None},
         )
-        return {"message_sid": sid, "stored_name": stored_name}
+        return {"message_sid": sid, "stored": stored_name is not None}
+
+
+# --- Session 9: instruction chips ---------------------------------------------
+
+
+class InstructionHintCreate(BaseModel):
+    clinic_whatsapp_number: str
+    text: str = Field(min_length=1, max_length=120)
+
+
+@router.get("/instruction-hints", dependencies=[Depends(require_internal_token)])
+def list_instruction_hints(
+    clinic_whatsapp_number: str, factory=Depends(get_db_factory)
+) -> list[str]:
+    """The clinic's saved custom instruction chips (presets live in the UI)."""
+    clinic = _resolve_clinic(factory, clinic_whatsapp_number)
+    with tenant_session(clinic.id, session_factory=factory) as session:
+        return [
+            h.text for h in instruction_hints.list_hints(session, clinic_id=clinic.id)
+        ]
+
+
+@router.post("/instruction-hints", dependencies=[Depends(require_internal_token)])
+def add_instruction_hint(
+    body: InstructionHintCreate, factory=Depends(get_db_factory)
+) -> dict:
+    clinic = _resolve_clinic(factory, body.clinic_whatsapp_number)
+    with tenant_session(clinic.id, session_factory=factory) as session:
+        hint = instruction_hints.add_hint(session, clinic_id=clinic.id, text=body.text)
+        return {"text": hint.text}
+
+
+# --- Session 9: patient basic-info edit + history records ----------------------
+
+
+class PatientUpdate(BaseModel):
+    clinic_whatsapp_number: str
+    name: str | None = Field(default=None, max_length=255)
+    age: int | None = Field(default=None, ge=0, le=130)
+    phone_e164: str | None = Field(default=None, max_length=32)
+
+
+@router.patch("/patients/{patient_id}", dependencies=[Depends(require_internal_token)])
+def update_patient_endpoint(
+    patient_id: str, body: PatientUpdate, factory=Depends(get_db_factory)
+) -> dict:
+    clinic = _resolve_clinic(factory, body.clinic_whatsapp_number)
+    with tenant_session(clinic.id, session_factory=factory) as session:
+        patient = _resolve_patient_by_id(session, clinic, patient_id)
+        try:
+            patients.update_patient(
+                session,
+                patient,
+                name=body.name,
+                age=body.age,
+                phone_e164=body.phone_e164,
+            )
+        except PhoneInUse:
+            raise HTTPException(
+                status_code=409, detail="Another patient already has that phone number"
+            )
+        audit.log_event(
+            session,
+            clinic_id=clinic.id,
+            patient_id=patient.id,
+            event_type="patient_updated",
+            payload={"fields": [k for k in ("name", "age", "phone_e164")
+                                 if getattr(body, k) is not None]},
+        )
+        return {"patient": _patient_json(patient)}
+
+
+@router.post(
+    "/patients/{patient_id}/prescriptions",
+    dependencies=[Depends(require_internal_token)],
+)
+async def add_prescription(
+    patient_id: str,
+    clinic_whatsapp_number: str = Form(...),
+    text: str = Form(...),
+    entered_by: str = Form(...),
+    file: UploadFile | None = File(default=None),
+    factory=Depends(get_db_factory),
+) -> dict:
+    """Manual prescription entry (structured, no OCR). Attachment optional —
+    a prescription saves fine with none. Nothing is sent to the patient here;
+    formal signed-PDF delivery is a separate flow."""
+    text = text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="Prescription text is required")
+    clinic = _resolve_clinic(factory, clinic_whatsapp_number)
+    stored_name = await _store_optional_upload(file)
+    with tenant_session(clinic.id, session_factory=factory) as session:
+        patient = _resolve_patient_by_id(session, clinic, patient_id)
+        prescription = prescriptions_repo.create_prescription(
+            session,
+            clinic_id=clinic.id,
+            patient_id=patient.id,
+            text=text,
+            entered_by=entered_by.strip() or "dashboard",
+            attachment_path=stored_name,
+        )
+        audit.log_event(
+            session,
+            clinic_id=clinic.id,
+            patient_id=patient.id,
+            event_type="prescription_added",
+            payload={"prescription_id": str(prescription.id),
+                     "has_attachment": stored_name is not None},
+        )
+        return {"prescription_id": str(prescription.id)}
+
+
+class FollowUpCreate(BaseModel):
+    clinic_whatsapp_number: str
+    entered_by: str = Field(min_length=1, max_length=64)
+    due_date: date | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.post(
+    "/patients/{patient_id}/follow-ups",
+    dependencies=[Depends(require_internal_token)],
+)
+def add_follow_up(
+    patient_id: str, body: FollowUpCreate, factory=Depends(get_db_factory)
+) -> dict:
+    """Record a follow-up (due date and/or note, both optional). Clinic-side
+    record only — it doesn't message the patient."""
+    clinic = _resolve_clinic(factory, body.clinic_whatsapp_number)
+    with tenant_session(clinic.id, session_factory=factory) as session:
+        patient = _resolve_patient_by_id(session, clinic, patient_id)
+        follow_up = follow_ups_repo.create_follow_up(
+            session,
+            clinic_id=clinic.id,
+            patient_id=patient.id,
+            entered_by=body.entered_by,
+            due_date=body.due_date,
+            note=(body.note.strip() if body.note else None),
+        )
+        return {"follow_up_id": str(follow_up.id)}

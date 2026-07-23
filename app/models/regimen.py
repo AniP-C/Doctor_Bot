@@ -33,7 +33,10 @@ class MedicineRegimen(Base):
         Uuid, ForeignKey("patients.id"), nullable=False
     )
     medicine_name: Mapped[str] = mapped_column(String(128), nullable=False)
-    dose: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Optional since Session 9: clinics asked to drop the mandatory mg field —
+    # the schedule + instruction note carry the actionable info, and dose (when
+    # it matters) goes in the free-text prescription record instead.
+    dose: Mapped[str | None] = mapped_column(String(64), nullable=True)
     times: Mapped[list[Any]] = mapped_column(JSONPayload, nullable=False)
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)

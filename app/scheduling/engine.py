@@ -21,8 +21,10 @@ import logging
 
 from app.channels.base import MessagingChannel, OutboundMessage
 from app.channels.factory import get_channel
+from app.config import settings
 from app.db import get_session_factory, tenant_session
-from app.repositories import audit, clinics, consents, patients, reminders
+from app.repositories import adherence, audit, clinics, consents, patients, reminders
+from app.scheduling import adherence as adherence_flow
 from app.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
@@ -40,6 +42,13 @@ def send_due_reminders(*, session_factory=None, channel: MessagingChannel | None
     total_sent = 0
     for clinic_id in clinic_ids:
         with tenant_session(clinic_id, session_factory=factory) as session:
+            # Log-and-forget: mark check-ins nobody answered in time (Session 9).
+            adherence.expire_stale(
+                session,
+                clinic_id=clinic_id,
+                now=now,
+                window_hours=settings.adherence_response_window_hours,
+            )
             for reminder in reminders.due_pending(session, clinic_id=clinic_id, now=now):
                 total_sent += _process_one(session, channel, clinic_id, reminder, now)
                 session.commit()  # per-reminder: a crash never re-sends the batch
@@ -95,4 +104,24 @@ def _process_one(session, channel: MessagingChannel, clinic_id, reminder, now) -
             "ref_id": str(reminder.ref_id) if reminder.ref_id else None,
         },
     )
+    _after_send(session, clinic_id, reminder)
     return 1
+
+
+def _after_send(session, clinic_id, reminder) -> None:
+    """Adherence hooks (Session 9), best-effort — never fail a completed send.
+    A medicine dose schedules its check-in; a delivered check-in stamps its
+    send time (the reply window)."""
+    try:
+        if reminder.kind == "medicine":
+            adherence_flow.on_medicine_reminder_sent(
+                session, clinic_id=clinic_id, dose_reminder=reminder
+            )
+        elif reminder.kind == "follow_up" and (reminder.payload or {}).get(
+            "adherence_checkin_id"
+        ):
+            adherence_flow.on_checkin_reminder_sent(
+                session, clinic_id=clinic_id, checkin_reminder=reminder
+            )
+    except Exception:
+        logger.exception("Adherence hook failed for reminder %s", reminder.id)

@@ -14,9 +14,9 @@ States:
                                  menu; free text → intent classifier
                                  (Session 5); misses → fallback + review log
 - awaiting_reception_message   → acknowledge + audit the handoff → main_menu
-- booking_pick_slot /
-  booking_confirm /
-  booking_manage               → appointment flow, owned by handlers/booking.py
+- booking_menu / booking_pick_day / booking_pick_date / booking_pick_slot /
+  booking_confirm / booking_pick_appt / booking_cancel_confirm /
+  booking_offer_new            → appointment flow, owned by handlers/booking.py
 
 Unknown/stale states self-heal to the menu.
 """
@@ -34,17 +34,26 @@ from app.handlers.source_token import parse_source_token
 from app.intent import Intent, get_intent_classifier
 from app.models import Clinic, Patient
 from app.repositories import audit, clinic_profiles, clinics, unmatched_messages
+from app.scheduling import adherence as adherence_flow
 
 logger = logging.getLogger(__name__)
 
 MAIN_MENU = "main_menu"
 AWAITING_RECEPTION_MESSAGE = "awaiting_reception_message"
 
+ADHERENCE_THANKS = "Great — thanks for confirming! 🙏 Take care."
+
 # Multi-step flows own their states; the router only dispatches.
 _BOOKING_STATES = {
+    booking.BOOKING_MENU: booking.handle_menu,
+    booking.BOOKING_HAVE_APPT: booking.handle_have_appt,
+    booking.BOOKING_PICK_DAY: booking.handle_pick_day,
+    booking.BOOKING_PICK_DATE: booking.handle_pick_date,
     booking.BOOKING_PICK_SLOT: booking.handle_pick_slot,
     booking.BOOKING_CONFIRM: booking.handle_confirm,
-    booking.BOOKING_MANAGE: booking.handle_manage,
+    booking.BOOKING_PICK_APPT: booking.handle_pick_appt,
+    booking.BOOKING_CANCEL_CONFIRM: booking.handle_cancel_confirm,
+    booking.BOOKING_OFFER_NEW: booking.handle_offer_new,
 }
 
 
@@ -79,15 +88,29 @@ def handle_message(
             session, clinic_id=clinic.id, msg=msg, token=token
         )
         current = store.get(clinic.id, msg.sender)
-        reply, next_state = _route(
-            session=session,
-            clinic=clinic,
-            patient=patient,
-            is_new=is_new,
-            current=current,
-            text=routed_text,
-            msg=msg,
-        )
+
+        # Adherence check-in confirmation (Session 9): a patient replying "OK"
+        # to "did you take your medicine?" is logged here. Only outside
+        # multi-step flows (state main_menu or none) — during booking a "yes"
+        # belongs to the booking flow, never to a check-in.
+        if (
+            not msg.interactive_id
+            and (current is None or current.state == MAIN_MENU)
+            and adherence_flow.try_confirm_from_reply(
+                session, clinic_id=clinic.id, patient_id=patient.id, text=routed_text
+            )
+        ):
+            reply, next_state = Reply(ADHERENCE_THANKS), ConversationState(MAIN_MENU)
+        else:
+            reply, next_state = _route(
+                session=session,
+                clinic=clinic,
+                patient=patient,
+                is_new=is_new,
+                current=current,
+                text=routed_text,
+                msg=msg,
+            )
     if isinstance(reply, str):
         reply = Reply(reply)
 

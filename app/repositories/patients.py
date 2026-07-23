@@ -78,3 +78,33 @@ def count_patients(session: Session, *, clinic_id: uuid.UUID) -> int:
     return session.execute(
         select(func.count()).select_from(Patient).where(Patient.clinic_id == clinic_id)
     ).scalar_one()
+
+
+class PhoneInUse(Exception):
+    """Another patient at this clinic already has the requested phone."""
+
+
+def update_patient(
+    session: Session,
+    patient: Patient,
+    *,
+    name: str | None = None,
+    age: int | None = None,
+    phone_e164: str | None = None,
+) -> Patient:
+    """Dashboard edit of basic info (Session 9). Only provided fields change;
+    pass an empty string to clear name. Phone changes are guarded against the
+    (clinic_id, phone) unique constraint so a clash returns a clean error."""
+    if name is not None:
+        patient.name = name.strip() or None
+    if age is not None:
+        patient.age = age
+    if phone_e164 is not None and phone_e164 != patient.phone_e164:
+        clash = get_patient_by_phone(
+            session, clinic_id=patient.clinic_id, phone_e164=phone_e164
+        )
+        if clash is not None and clash.id != patient.id:
+            raise PhoneInUse(phone_e164)
+        patient.phone_e164 = phone_e164
+    session.flush()
+    return patient

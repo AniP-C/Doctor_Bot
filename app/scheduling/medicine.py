@@ -26,9 +26,13 @@ def _parse_hhmm(value: str):
 
 
 def reminder_text(clinic_name: str, regimen: MedicineRegimen) -> str:
-    # Name + dose + the receptionist's note VERBATIM (only if provided) —
-    # never AI-inferred, per the master plan guardrails.
-    text = f"Medicine reminder from {clinic_name}: {regimen.medicine_name} — {regimen.dose}."
+    # Name + (optional) dose + the receptionist's note VERBATIM (only if
+    # provided) — never AI-inferred, per the master plan guardrails. Dose is
+    # optional since Session 9; the note carries the instruction chips.
+    medicine = regimen.medicine_name
+    if regimen.dose:
+        medicine += f" — {regimen.dose}"
+    text = f"Medicine reminder from {clinic_name}: {medicine}."
     if regimen.note:
         text += f" {regimen.note}"
     return text

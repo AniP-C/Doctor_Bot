@@ -10,7 +10,7 @@ source/campaign are *first-touch* attribution from the `[ref:…]` token
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, Uuid, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -28,6 +28,9 @@ class Patient(Base):
     )
     phone_e164: Mapped[str] = mapped_column(String(32), nullable=False)
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Staff-entered on the dashboard (Session 9 history view). Age not DOB:
+    # the master plan asks for age, and clinics rarely hold a patient's DOB.
+    age: Mapped[int | None] = mapped_column(Integer, nullable=True)
     preferred_language: Mapped[str | None] = mapped_column(String(16), nullable=True)
     source: Mapped[str | None] = mapped_column(String(32), nullable=True)
     campaign: Mapped[str | None] = mapped_column(String(64), nullable=True)

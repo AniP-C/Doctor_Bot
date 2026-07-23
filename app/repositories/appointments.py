@@ -60,6 +60,31 @@ def get_upcoming_for_patient(
     ).scalar_one_or_none()
 
 
+def list_upcoming_for_patient(
+    session: Session,
+    *,
+    clinic_id: uuid.UUID,
+    patient_id: uuid.UUID,
+    now: datetime,
+    limit: int = 8,
+) -> list[Appointment]:
+    """Every active upcoming appointment for the patient, soonest first — the
+    reschedule/cancel flows list these so the patient can pick which one."""
+    return list(
+        session.execute(
+            select(Appointment)
+            .where(
+                Appointment.clinic_id == clinic_id,
+                Appointment.patient_id == patient_id,
+                Appointment.status.in_(ACTIVE_STATUSES),
+                Appointment.slot_start >= now,
+            )
+            .order_by(Appointment.slot_start)
+            .limit(limit)
+        ).scalars()
+    )
+
+
 def booked_slot_starts(
     session: Session, *, clinic_id: uuid.UUID, start: datetime, end: datetime
 ) -> set[datetime]:

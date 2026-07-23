@@ -179,11 +179,19 @@ multi-worker future reintroduces a shared store behind the same interface.
 States so far: `main_menu` (digits 1–6 dispatch; `help` re-shows the menu;
 unmatched → fallback text, which is where Session 5's intent classifier
 plugs in), `awaiting_reception_message` (two-step reception handoff), and
-the Session-6 booking flow: `booking_pick_slot` → `booking_confirm` (with
-an availability re-check at confirm — losing the race re-offers fresh
-slots) and `booking_manage` (reschedule/cancel an existing appointment).
-Unknown state values self-heal to the menu, so old states can't strand a
-patient after a deploy.
+the Session-6 booking flow, which opens on a `booking_menu` (New /
+Reschedule / Cancel) and always picks a day before a slot list so a list
+never mixes days: `booking_pick_day` → `booking_pick_date` (the "choose
+another date" branch) → `booking_pick_slot` (paged 8-at-a-time under the
+10-row WhatsApp cap) → `booking_confirm` (availability re-checked at
+confirm — losing the race re-offers fresh slots for the same day).
+Reschedule/cancel with several upcoming go through `booking_pick_appt`;
+cancelling needs an explicit `booking_cancel_confirm`; and `booking_offer_new`
+routes a dead-end (nothing to reschedule/cancel, or a just-cancelled slot)
+back into booking. Reschedule UPDATES the one appointment row and swaps its
+reminder; cancel marks it cancelled and kills the reminder. Unknown state
+values self-heal to the menu, so old states can't strand a patient after a
+deploy.
 
 ## Free-text intent (Session 5)
 
@@ -255,17 +263,45 @@ reminders deliver reliably when the patient has messaged within 24h.
 patients never touch it. POC auth: one shared bearer token
 (`INTERNAL_API_TOKEN`, constant-time compared; unset = 503 fail-closed).
 Per-user staff auth arrives with the Phase-3 dashboard. Endpoints:
-`POST /internal/regimens` (create + expand reminders; requires the patient
-to have active service consent → 409 otherwise),
-`POST /internal/regimens/{id}/end` (stop future sends), and the Session-9
-dashboard surface — reads (`/clinics`, `/overview`, `/patients[/{id}]`,
-`/appointments`, `/unmatched`) and sends (`POST /messages` free text,
-`POST /reports` file upload → stored under `media/` with an unguessable
-UUID name, served at `PUBLIC_BASE_URL/media/…` for WhatsApp to fetch).
+`POST /internal/regimens` (create + expand reminders; `dose` optional since
+Session 9b; requires active service consent → 409 otherwise),
+`POST /internal/regimens/{id}/end` (stop future sends), the dashboard reads
+(`/clinics`, `/overview`, `/patients[/{id}]`, `/appointments`, `/unmatched`),
+sends (`POST /messages` free text), patient-history writes (`PATCH
+/patients/{id}` basic info, `POST /patients/{id}/prescriptions` and
+`/follow-ups`, `GET|POST /instruction-hints`), and `POST /reports`.
 Every send re-checks service consent; audit entries carry ids/lengths only,
 never bodies or uploaded filenames. The dashboard itself is one static page
 (`app/static/dashboard.html`) served at `/dashboard`; all data flows
 through the token-authed API.
+
+**Report delivery is a DOORBELL, not delivery (Session 9b correction).**
+`POST /reports` now only sends a "your report is ready" notification —
+never the file or a link — per master-plan guardrail #1 (no clinical result
+in the WhatsApp body; India DPDP + WhatsApp health-data policy). An optional
+uploaded file is stored privately under `media/` for the clinic's record and
+a future authenticated portal; it is never surfaced in chat. (The earlier
+Session-9 build sent the file as media — that was the guardrail miss this
+corrects.)
+
+## Medicine adherence check-ins (Session 9b)
+
+After a medicine dose reminder is delivered, `app/scheduling/adherence.py`
+opens an `adherence_checkins` row and schedules ONE follow-up
+(kind=`follow_up`, ~45 min later, carrying `adherence_checkin_id`) asking
+"did you take your medicine?". The engine's `_after_send` hook drives this;
+`expire_stale` (run each poll) flips sent-but-unanswered check-ins to
+`no_response` past the reply window. A patient confirmation ("OK/haan/liya"…)
+is caught in the router — only outside multi-step flows, so a booking "yes"
+is never hijacked — and marks the check-in `confirmed`. Two payoffs, both
+deliberate: adherence data per dose, AND the reply re-opens the free 24h
+WhatsApp service window so the next clinic message lands cheap (master plan
+§8). The whole thing rides the Session-7 reminder engine, so consent gating
+and cancel-on-regimen-end apply for free.
+
+Dashboard patient-history records (`prescriptions`, `follow_ups`) are
+clinic-side only — structured manual entry, optional attachments, no OCR,
+nothing auto-sent to the patient.
 
 ## Append-only audit log
 

@@ -62,5 +62,14 @@ class Settings(BaseSettings):
     # Open-ended regimens pre-generate this many days of reminders.
     medicine_reminder_horizon_days: int = 30
 
+    # --- Medicine adherence check-ins (Session 9) ---
+    # After each medicine reminder is sent, a short "did you take it?" follow-up
+    # goes out this many minutes later. Off → no check-ins scheduled.
+    adherence_checkins_enabled: bool = True
+    adherence_checkin_delay_minutes: int = 45
+    # A patient reply within this window (from when the check-in was sent)
+    # counts as confirmation; after it, the check-in is logged no_response.
+    adherence_response_window_hours: int = 6
+
 
 settings = Settings()

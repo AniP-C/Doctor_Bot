@@ -76,6 +76,25 @@
   .note{background:var(--warn-soft);color:var(--warn-ink);border-radius:8px;
     padding:8px 12px;font-size:12.5px;margin-top:10px}
 
+  /* selectable chips + segmented controls (regimen form) */
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 4px}
+  .chip-select{border:1px solid var(--line);background:var(--surface);color:var(--ink);
+    border-radius:999px;padding:5px 11px;font-size:12.5px;cursor:pointer}
+  .chip-select:hover{border-color:var(--accent)}
+  .chip-select.selected{background:var(--accent-soft);border-color:var(--accent);
+    color:var(--accent);font-weight:600}
+  .chip-select .gloss{color:var(--ink-3);font-weight:400}
+  .chip-select.selected .gloss{color:var(--accent)}
+  .seg{display:flex;flex-wrap:wrap;gap:6px}
+  .seg button{border:1px solid var(--line);background:var(--surface);color:var(--ink);
+    border-radius:8px;padding:6px 12px;font-size:13px;cursor:pointer}
+  .seg button.on{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+  .times-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .times-row input{width:108px}
+  .computed{font-size:12.5px;color:var(--accent);font-weight:600;margin-top:8px}
+  .subtle-add{display:flex;gap:8px;margin-top:6px}
+  .subtle-add input{max-width:240px}
+
   /* login */
   #login{min-height:100vh;display:flex;align-items:center;justify-content:center}
   #login .box{background:var(--surface);border:1px solid var(--line);border-radius:14px;
@@ -306,88 +325,234 @@ function apptTable(rows, withOpen){
 async function review(){
   const m = $("#main");
   m.innerHTML = pageHeader("Review queue",
-      "Messages the bot couldn't answer — reply from the patient's page")
+      "Messages the bot couldn't answer — reply to the patient right here")
     + `<div class="panel"><p class="muted">Loading…</p></div>`;
-  try{
-    const rows = await api(`/unmatched?${qClinic()}`);
-    m.lastElementChild.innerHTML = rows.length ? `<table>
-      <tr><th>When</th><th>From</th><th>Message</th></tr>
-      ${rows.map(r=>`<tr><td style="white-space:nowrap">${fmt(r.created_at)}</td>
-        <td>${esc(r.patient_phone||"?")}</td><td>${esc(r.text)}</td></tr>`).join("")}
-      </table>`
-      : `<p class="empty">Queue is empty — the bot answered everything.</p>`;
-  }catch(e){ m.lastElementChild.innerHTML = errBox(e); }
+  let rows;
+  try{ rows = await api(`/unmatched?${qClinic()}`); }
+  catch(e){ m.lastElementChild.innerHTML = errBox(e); return; }
+  if(!rows.length){
+    m.lastElementChild.innerHTML =
+      `<p class="empty">Queue is empty — the bot answered everything.</p>`;
+    return;
+  }
+  m.lastElementChild.innerHTML = `<table>
+    <tr><th>When</th><th>From</th><th>Message</th><th></th></tr>
+    ${rows.map((r,i)=>`
+      <tr>
+        <td style="white-space:nowrap">${fmt(r.created_at)}</td>
+        <td>${esc(r.patient_phone||"?")}</td>
+        <td>${esc(r.text)}</td>
+        <td>${r.patient_phone
+          ? `<button class="btn ghost small" data-reply="${i}">Reply</button>`
+          : `<span class="muted">no number</span>`}</td>
+      </tr>
+      <tr id="reply-row-${i}" style="display:none"><td colspan="4">
+        <div class="field" style="margin:2px 0 8px">
+          <textarea id="reply-text-${i}" rows="2"
+            placeholder="Reply to ${esc(r.patient_phone||"")}…"></textarea></div>
+        <button class="btn small" data-send="${i}"
+          data-phone="${esc(r.patient_phone||"")}">Send WhatsApp reply</button>
+        <div class="note">Delivers only within 24 h of the patient's last
+          message. Never put report results or a diagnosis here.</div>
+      </td></tr>
+    `).join("")}
+    </table>`;
+
+  const box = m.lastElementChild;
+  $$("button[data-reply]", box).forEach(b=>b.onclick=()=>{
+    const row = $("#reply-row-"+b.dataset.reply);
+    const open = row.style.display!=="none";
+    row.style.display = open ? "none" : "table-row";
+    if(!open) $("#reply-text-"+b.dataset.reply).focus();
+  });
+  $$("button[data-send]", box).forEach(b=>b.onclick=async ()=>{
+    const i = b.dataset.send;
+    const text = $("#reply-text-"+i).value.trim();
+    if(!text) return toast("Type a reply first", true);
+    await action(b, () => api("/messages", {method:"POST", json:{
+        clinic_whatsapp_number:S.clinic.whatsapp_number,
+        patient_phone:b.dataset.phone, text}}),
+      "Reply sent");
+  });
 }
 
 const errBox = e => `<p class="empty" style="color:var(--danger)">${esc(e.message)}</p>`;
 
 /* ------------------------------------------------------------ patient drawer */
+// Instruction presets (Hindi/Hinglish sent to the patient + English gloss for
+// staff). Multi-select; custom ones are saved per-clinic and appended here.
+const INSTRUCTION_PRESETS = [
+  {t:"Khane ke baad", g:"after food"},
+  {t:"Khali pet", g:"empty stomach"},
+  {t:"Khana khane se pehle", g:"before food"},
+  {t:"Raat ko sone se pehle", g:"before bed"},
+  {t:"Subah khali pet", g:"empty stomach, morning"},
+  {t:"Doodh ke saath", g:"with milk"},
+  {t:"Zyada paani piyein", g:"drink plenty of water"},
+];
+// Frequency → sensible default clock times (each remains editable).
+const FREQUENCIES = [
+  {key:"once",   label:"Once a day",   times:["09:00"]},
+  {key:"twice",  label:"Twice a day",  times:["09:00","21:00"]},
+  {key:"thrice", label:"Thrice a day", times:["08:00","14:00","21:00"]},
+  {key:"four",   label:"4 times a day",times:["08:00","12:00","16:00","21:00"]},
+];
+const DURATION_DAYS = [3,5,7,10,14];
+// Local (not UTC) YYYY-MM-DD, so "today" matches the doctor's wall clock.
+function isoDate(d){
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+}
+const todayISO = () => isoDate(new Date());
+// end = start + (n-1) days, so "3 days" is 3 inclusive calendar days.
+function addDays(iso, n){
+  const d = new Date(iso+"T00:00:00"); d.setDate(d.getDate()+n);
+  return isoDate(d);
+}
+
 function closeDrawer(){ $("#drawer").classList.remove("open"); }
 
 async function openPatient(id){
   const d = $("#drawer");
   d.innerHTML = `<p class="muted">Loading…</p>`; d.classList.add("open");
-  let x;
-  try{ x = await api(`/patients/${id}?${qClinic()}`); }
+  let x, customHints = [];
+  try{
+    x = await api(`/patients/${id}?${qClinic()}`);
+    customHints = await api(`/instruction-hints?${qClinic()}`);
+  }
   catch(e){ d.innerHTML = errBox(e); return; }
   const p = x.patient;
+  const adh = x.adherence || {confirmed:0, awaiting:0, no_response:0};
+  const chipHtml = [
+    ...INSTRUCTION_PRESETS,
+    ...customHints.filter(c=>!INSTRUCTION_PRESETS.some(p=>p.t===c)).map(c=>({t:c,g:""})),
+  ].map(c=>`<button type="button" class="chip-select" data-hint="${esc(c.t)}"
+      >${esc(c.t)}${c.g?` <span class="gloss">(${esc(c.g)})</span>`:""}</button>`).join("");
+
   d.innerHTML = `
     <button class="btn ghost small close" onclick="closeDrawer()">Close ✕</button>
-    <h2 style="margin:0">${esc(p.name||"Unnamed patient")}</h2>
-    <p class="muted" style="margin:4px 0 2px">${esc(p.phone)} · first seen ${fmtDate(p.created_at)}
-      ${p.source?` · via ${esc(p.source)}${p.campaign?"/"+esc(p.campaign):""}`:""}</p>
+    <h2 style="margin:0" id="pt-title">${esc(p.name||"Unnamed patient")}</h2>
+    <p class="muted" style="margin:4px 0 2px">
+      ${esc(p.phone)}${p.age!=null?` · age ${p.age}`:""} · first seen ${fmtDate(p.created_at)}
+      ${p.source?` · via ${esc(p.source)}${p.campaign?"/"+esc(p.campaign):""}`:""}
+      · <a href="#" id="pt-edit" style="color:var(--accent)">edit</a></p>
     <p style="margin:6px 0 14px">
       <span class="chip ${x.has_service_consent?"yes":"no"}">
-        ${x.has_service_consent?"Consent on record":"No active consent"}</span></p>
+        ${x.has_service_consent?"Consent on record":"No active consent"}</span>
+      <span class="chip ${adh.confirmed?"yes":"cancelled"}" title="Medicine adherence check-ins">
+        Adherence: ${adh.confirmed} ✓ / ${adh.awaiting} waiting / ${adh.no_response} no-reply</span></p>
+
+    <div class="panel" id="pt-edit-panel" style="display:none">
+      <h3>Edit basic info</h3>
+      <div class="grid2">
+        <div class="field"><label>Name</label><input id="ed-name" value="${esc(p.name||"")}"></div>
+        <div class="field"><label>Age</label><input id="ed-age" type="number" min="0" max="130" value="${p.age!=null?p.age:""}"></div>
+      </div>
+      <div class="field"><label>Phone (E.164)</label><input id="ed-phone" value="${esc(p.phone)}"></div>
+      <button class="btn" id="ed-save">Save</button>
+      <button class="btn ghost" id="ed-cancel">Cancel</button>
+    </div>
 
     <div class="panel"><h3>Send a message</h3>
       <div class="field"><textarea id="msg-text" rows="3"
-        placeholder="e.g. Your report is ready — you can collect it after 5 pm."></textarea></div>
+        placeholder="e.g. Please come 10 minutes early for your visit."></textarea></div>
       <button class="btn" id="msg-send">Send WhatsApp message</button>
-      <div class="note">WhatsApp delivers staff messages only within 24 h of the
-        patient's last message. If it's been longer, ask them to message the
-        clinic number first.</div>
+      <div class="note">Delivers only within 24 h of the patient's last message.
+        Never put report results or a diagnosis here — use “Report ready” below.</div>
     </div>
 
-    <div class="panel"><h3>Send a report file <span class="hint">PDF / JPG / PNG, max 10 MB</span></h3>
-      <div class="field"><input type="file" id="rep-file" accept=".pdf,.jpg,.jpeg,.png"></div>
-      <div class="field"><input id="rep-caption" placeholder="Caption (optional)"></div>
-      <button class="btn" id="rep-send">Send report</button>
+    <div class="panel"><h3>Add medicine reminder</h3>
+      <div class="field"><label>Medicine</label>
+        <input id="rg-name" placeholder="e.g. Metformin"></div>
+
+      <div class="field"><label>Instructions <span class="hint">tap any that apply</span></label>
+        <div class="chips" id="rg-chips">${chipHtml}</div>
+        <div class="subtle-add">
+          <input id="rg-hint-new" placeholder="+ Add your own (saved for next time)">
+          <button class="btn ghost small" id="rg-hint-add" type="button">Add</button>
+        </div>
+      </div>
+
+      <div class="field"><label>How often</label>
+        <div class="seg" id="rg-freq">
+          ${FREQUENCIES.map(f=>`<button type="button" data-freq="${f.key}">${f.label}</button>`).join("")}
+        </div>
+        <div class="times-row" id="rg-times-row"></div>
+      </div>
+
+      <div class="field"><label>For how long</label>
+        <div class="seg" id="rg-dur">
+          ${DURATION_DAYS.map(n=>`<button type="button" data-days="${n}">${n} days</button>`).join("")}
+          <button type="button" data-days="custom">Other…</button>
+        </div>
+        <div class="times-row" id="rg-dur-custom" style="display:none">
+          <input id="rg-days" type="number" min="1" max="180" placeholder="days"></div>
+        <div class="grid2" style="margin-top:8px">
+          <div class="field" style="margin:0"><label>Start</label>
+            <input id="rg-start" type="date" value="${todayISO()}"></div>
+          <div class="field" style="margin:0"><label>Ends</label>
+            <input id="rg-end" type="date"></div>
+        </div>
+        <div class="computed" id="rg-computed"></div>
+      </div>
+
+      <button class="btn" id="rg-add">Add & schedule reminders</button>
     </div>
 
-    <div class="panel"><h3>Appointments</h3>
-      ${x.appointments.length ? `<table><tr><th>When</th><th>Status</th></tr>
-        ${x.appointments.map(a=>`<tr><td>${fmt(a.slot_start)}</td>
-          <td><span class="chip ${esc(a.status)}">${esc(a.status)}</span></td></tr>`).join("")}
-        </table>` : `<p class="empty">None yet.</p>`}
-    </div>
-
-    <div class="panel"><h3>Medicine regimens</h3>
-      ${x.regimens.length ? `<table><tr><th>Medicine</th><th>Times</th><th>Runs</th><th></th></tr>
+    <div class="panel"><h3>Current & past medicines</h3>
+      ${x.regimens.length ? `<table><tr><th>Medicine</th><th>Times</th><th>Runs</th><th></th><th></th></tr>
         ${x.regimens.map(r=>`<tr>
-          <td><strong>${esc(r.medicine_name)}</strong> ${esc(r.dose)}
+          <td><strong>${esc(r.medicine_name)}</strong>${r.dose?` ${esc(r.dose)}`:""}
               ${r.note?`<br><span class="muted">${esc(r.note)}</span>`:""}</td>
           <td>${r.times.map(esc).join(", ")}</td>
           <td>${esc(r.start_date)} → ${esc(r.end_date||"open")}</td>
-          <td><button class="btn ghost small" data-end="${r.id}">End</button></td>
-        </tr>`).join("")}</table>` : `<p class="empty">None.</p>`}
-      <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Add regimen</summary>
+          <td><span class="chip ${r.status==="active"?"booked":"cancelled"}">${esc(r.status)}</span></td>
+          <td>${r.status==="active"?`<button class="btn ghost small" data-end="${r.id}">End</button>`:""}</td>
+        </tr>`).join("")}</table>` : `<p class="empty">None yet.</p>`}
+    </div>
+
+    <div class="panel"><h3>Prescriptions <span class="hint">manual entry; attachment optional</span></h3>
+      ${x.prescriptions.length ? `<table><tr><th>Details</th><th>By</th><th>When</th></tr>
+        ${x.prescriptions.map(r=>`<tr>
+          <td>${esc(r.text)}${r.has_attachment?` <span class="chip booked">file</span>`:""}</td>
+          <td>${esc(r.entered_by)}</td><td>${fmtDate(r.created_at)}</td></tr>`).join("")}
+        </table>` : `<p class="empty">None recorded.</p>`}
+      <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Add prescription</summary>
         <div style="margin-top:10px">
-          <div class="grid2">
-            <div class="field"><label>Medicine</label><input id="rg-name"></div>
-            <div class="field"><label>Dose</label><input id="rg-dose" placeholder="500 mg"></div>
-          </div>
-          <div class="field"><label>Times (24h, comma-separated)</label>
-            <input id="rg-times" placeholder="09:00, 21:00"></div>
-          <div class="grid2">
-            <div class="field"><label>Start date</label><input id="rg-start" type="date"></div>
-            <div class="field"><label>End date (optional)</label><input id="rg-end" type="date"></div>
-          </div>
-          <div class="field"><label>Note shown in reminders (optional)</label>
-            <input id="rg-note" placeholder="Take with food"></div>
-          <button class="btn" id="rg-add">Add & schedule reminders</button>
+          <div class="field"><label>Medicines &amp; dose (free text)</label>
+            <textarea id="rx-text" rows="2" placeholder="Metformin 500mg 1-0-1, 10 days"></textarea></div>
+          <div class="field"><label>Attach photo/PDF (optional)</label>
+            <input type="file" id="rx-file" accept=".pdf,.jpg,.jpeg,.png"></div>
+          <button class="btn" id="rx-add">Save prescription</button>
         </div>
       </details>
+    </div>
+
+    <div class="panel"><h3>Follow-ups</h3>
+      ${x.follow_ups.length ? `<table><tr><th>Due</th><th>Note</th><th>Status</th></tr>
+        ${x.follow_ups.map(f=>`<tr><td>${f.due_date?esc(f.due_date):"—"}</td>
+          <td>${esc(f.note||"")}</td>
+          <td><span class="chip ${f.status==="open"?"pending":"completed"}">${esc(f.status)}</span></td></tr>`).join("")}
+        </table>` : `<p class="empty">None.</p>`}
+      <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">Add follow-up</summary>
+        <div style="margin-top:10px">
+          <div class="grid2">
+            <div class="field"><label>Due date (optional)</label><input id="fu-date" type="date"></div>
+            <div class="field"><label>&nbsp;</label></div>
+          </div>
+          <div class="field"><label>Note (optional)</label>
+            <input id="fu-note" placeholder="Review sugar levels"></div>
+          <button class="btn" id="fu-add">Save follow-up</button>
+        </div>
+      </details>
+    </div>
+
+    <div class="panel"><h3>Report ready <span class="hint">notification only</span></h3>
+      <div class="field"><label>Attach report (optional — kept private, NOT sent)</label>
+        <input type="file" id="rep-file" accept=".pdf,.jpg,.jpeg,.png"></div>
+      <button class="btn" id="rep-send">Notify patient report is ready</button>
+      <div class="note">Per policy, report contents never go over WhatsApp — the
+        patient only gets a “your report is ready” message and collects it from
+        the clinic. Any file you attach is stored privately for your records.</div>
     </div>
 
     <div class="panel"><h3>Queued reminders</h3>
@@ -397,7 +562,30 @@ async function openPatient(id){
         </table>` : `<p class="empty">Nothing queued.</p>`}
     </div>`;
 
-  /* actions */
+  wireDrawer(id, p);
+}
+
+/* ---- drawer interactions: edit info, regimen form, records ---- */
+function wireDrawer(id, p){
+  const d = $("#drawer");
+  const reopen = () => openPatient(id);
+
+  /* edit basic info */
+  $("#pt-edit").onclick = (e)=>{ e.preventDefault();
+    const panel = $("#pt-edit-panel");
+    panel.style.display = panel.style.display==="none" ? "block" : "none";
+  };
+  $("#ed-cancel").onclick = ()=>{ $("#pt-edit-panel").style.display="none"; };
+  $("#ed-save").onclick = async (ev)=>{
+    const ageVal = $("#ed-age").value.trim();
+    const body = {clinic_whatsapp_number:S.clinic.whatsapp_number,
+      name:$("#ed-name").value, phone_e164:$("#ed-phone").value.trim(),
+      age: ageVal===""? null : Number(ageVal)};
+    await action(ev.target, ()=>api(`/patients/${id}`,{method:"PATCH",json:body}),
+      "Saved", reopen);
+  };
+
+  /* free-text message */
   $("#msg-send").onclick = async (ev)=>{
     const text = $("#msg-text").value.trim();
     if(!text) return toast("Type the message first", true);
@@ -406,36 +594,110 @@ async function openPatient(id){
         clinic_whatsapp_number:S.clinic.whatsapp_number, patient_phone:p.phone, text}}),
       "Message sent");
   };
+
+  /* ---- regimen form ---- */
+  $$("#rg-chips .chip-select").forEach(c=>c.onclick=()=>c.classList.toggle("selected"));
+  $("#rg-hint-add").onclick = async (ev)=>{
+    const text = $("#rg-hint-new").value.trim();
+    if(!text) return;
+    await action(ev.target, async ()=>{
+      await api("/instruction-hints",{method:"POST",
+        json:{clinic_whatsapp_number:S.clinic.whatsapp_number, text}});
+      const chip = document.createElement("button");
+      chip.type="button"; chip.className="chip-select selected";
+      chip.dataset.hint=text; chip.textContent=text;
+      chip.onclick=()=>chip.classList.toggle("selected");
+      $("#rg-chips").appendChild(chip);
+      $("#rg-hint-new").value="";
+    }, "Instruction saved");
+  };
+
+  // frequency → editable default times
+  const timesRow = $("#rg-times-row");
+  $$("#rg-freq button").forEach(b=>b.onclick=()=>{
+    $$("#rg-freq button").forEach(x=>x.classList.remove("on"));
+    b.classList.add("on");
+    const freq = FREQUENCIES.find(f=>f.key===b.dataset.freq);
+    timesRow.innerHTML = freq.times.map(t=>
+      `<input type="time" value="${t}">`).join("");
+  });
+
+  // duration → computed end date
+  let durDays = null;
+  const start = $("#rg-start"), end = $("#rg-end"), computed = $("#rg-computed");
+  function recompute(){
+    if(durDays && start.value){
+      end.value = addDays(start.value, durDays-1);
+    }
+    computed.textContent = (start.value && end.value)
+      ? `Scheduled ${start.value} → ${end.value}` : "";
+  }
+  $$("#rg-dur button").forEach(b=>b.onclick=()=>{
+    $$("#rg-dur button").forEach(x=>x.classList.remove("on"));
+    b.classList.add("on");
+    if(b.dataset.days==="custom"){
+      $("#rg-dur-custom").style.display="flex"; durDays = Number($("#rg-days").value)||null;
+    }else{
+      $("#rg-dur-custom").style.display="none"; durDays = Number(b.dataset.days);
+    }
+    recompute();
+  });
+  $("#rg-days").oninput = ()=>{ durDays = Number($("#rg-days").value)||null; recompute(); };
+  start.onchange = recompute; end.onchange = ()=>{ durDays=null; recompute(); };
+
+  $("#rg-add").onclick = async (ev)=>{
+    const times = $$("#rg-times-row input").map(i=>i.value).filter(Boolean);
+    const note = $$("#rg-chips .chip-select.selected").map(c=>c.dataset.hint).join(", ");
+    const body = {
+      clinic_whatsapp_number:S.clinic.whatsapp_number, patient_phone:p.phone,
+      medicine_name:$("#rg-name").value.trim(), times,
+      start_date:start.value, end_date:end.value||null,
+      note:note||null, entered_by:S.staff,
+    };
+    if(!body.medicine_name) return toast("Enter the medicine name", true);
+    if(!times.length) return toast("Pick how often (times)", true);
+    if(!body.start_date) return toast("Pick a start date", true);
+    await action(ev.target, () => api("/regimens",{method:"POST", json:body}),
+      "Reminder added — scheduled", reopen);
+  };
+
+  $$("button[data-end]", d).forEach(b=>b.onclick = async ()=>{
+    if(!confirm("End this regimen? Future reminders (and check-ins) stop.")) return;
+    await action(b, () => api(`/regimens/${b.dataset.end}/end`,{method:"POST",
+      json:{clinic_whatsapp_number:S.clinic.whatsapp_number}}),
+      "Regimen ended", reopen);
+  });
+
+  /* prescriptions */
+  $("#rx-add").onclick = async (ev)=>{
+    const text = $("#rx-text").value.trim();
+    if(!text) return toast("Type the prescription text", true);
+    const fd = new FormData();
+    fd.append("clinic_whatsapp_number", S.clinic.whatsapp_number);
+    fd.append("text", text); fd.append("entered_by", S.staff);
+    if($("#rx-file").files[0]) fd.append("file", $("#rx-file").files[0]);
+    await action(ev.target, ()=>api(`/patients/${id}/prescriptions`,{method:"POST",body:fd}),
+      "Prescription saved", reopen);
+  };
+
+  /* follow-ups */
+  $("#fu-add").onclick = async (ev)=>{
+    const body = {clinic_whatsapp_number:S.clinic.whatsapp_number, entered_by:S.staff,
+      due_date:$("#fu-date").value||null, note:$("#fu-note").value.trim()||null};
+    if(!body.due_date && !body.note) return toast("Add a date or a note", true);
+    await action(ev.target, ()=>api(`/patients/${id}/follow-ups`,{method:"POST",json:body}),
+      "Follow-up saved", reopen);
+  };
+
+  /* report-ready (notification only) */
   $("#rep-send").onclick = async (ev)=>{
-    const f = $("#rep-file").files[0];
-    if(!f) return toast("Choose a file first", true);
     const fd = new FormData();
     fd.append("clinic_whatsapp_number", S.clinic.whatsapp_number);
     fd.append("patient_phone", p.phone);
-    fd.append("caption", $("#rep-caption").value.trim());
-    fd.append("file", f);
+    if($("#rep-file").files[0]) fd.append("file", $("#rep-file").files[0]);
     await action(ev.target, () =>
-      api("/reports", {method:"POST", body:fd}), "Report sent");
+      api("/reports", {method:"POST", body:fd}), "Patient notified");
   };
-  $("#rg-add").onclick = async (ev)=>{
-    const times = $("#rg-times").value.split(",").map(s=>s.trim()).filter(Boolean);
-    const body = {
-      clinic_whatsapp_number:S.clinic.whatsapp_number, patient_phone:p.phone,
-      medicine_name:$("#rg-name").value.trim(), dose:$("#rg-dose").value.trim(),
-      times, start_date:$("#rg-start").value, end_date:$("#rg-end").value||null,
-      note:$("#rg-note").value.trim()||null, entered_by:S.staff,
-    };
-    if(!body.medicine_name||!body.dose||!times.length||!body.start_date)
-      return toast("Medicine, dose, times and start date are required", true);
-    await action(ev.target, () => api("/regimens",{method:"POST", json:body}),
-      "Regimen added — reminders scheduled", ()=>openPatient(id));
-  };
-  $$("button[data-end]", d).forEach(b=>b.onclick = async ()=>{
-    if(!confirm("End this regimen? Future reminders will be cancelled.")) return;
-    await action(b, () => api(`/regimens/${b.dataset.end}/end`,{method:"POST",
-      json:{clinic_whatsapp_number:S.clinic.whatsapp_number}}),
-      "Regimen ended", ()=>openPatient(id));
-  });
 }
 
 async function action(btn, run, okMsg, after){

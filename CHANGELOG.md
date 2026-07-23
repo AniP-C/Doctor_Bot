@@ -3,6 +3,45 @@
 One line per completed build session (see docs/BUILD_SESSIONS.md §4 for the
 detailed session log).
 
+- **2026-07-23 — Session 6 completed: booking submenu + day-then-slot +
+  reschedule/cancel (user-requested).** Tapping "Book appointment" now opens a
+  **New / Reschedule / Cancel** submenu instead of jumping to a flat same-day
+  slot list. Every path picks a **day first** (Today / Tomorrow / Choose
+  another date → up to 7 available days), then shows **only that day's** slots,
+  paged 8-at-a-time with a "More times" row so a list never exceeds the
+  WhatsApp 10-row cap. Slot selection now **confirms before booking** ("Thu 25
+  Jul, 10:00am — confirm?"). **Reschedule UPDATES the one appointment row**
+  (status `rescheduled`, never a duplicate), cancels the old 24h reminder and
+  schedules a fresh one for the new time, and confirms "Moved from … to …".
+  **Cancel requires an explicit yes**, marks the row cancelled, stops its
+  reminder, then offers to book a new one. A patient with nothing to
+  reschedule/cancel is routed into the New flow rather than hitting a dead
+  end, and **every step has a "Back to menu" escape**. **One active
+  appointment per patient is enforced** — tapping "New appointment" when one
+  already exists no longer books a duplicate; it surfaces the existing
+  appointment and steers to reschedule/cancel (regression caught in pilot;
+  covered by an interactive-tap test since real WhatsApp sends taps, not typed
+  digits). Dashboard **Review queue** gains an inline **Reply** action so staff can answer a patient's
+  unanswered question straight from the queue (posts to `/internal/messages`,
+  same consent gate and audit trail). No new migrations — reschedule already
+  updated the existing row. Handler stays behind the `MessagingChannel`
+  interface (no Twilio specifics).
+- **2026-07-23 — Session 9b: medicine-reminder UX + patient history
+  (user-requested).** Dashboard regimen form rebuilt: tappable Hindi/Hinglish
+  instruction chips (multi-select, "+ Add your own" saved per-clinic),
+  frequency picker with editable default times, duration quick-select
+  (3/5/7/10/14/custom) with a computed end date, and the **dose (mg) field
+  removed** (now optional everywhere; migration 0007). Post-dose **adherence
+  check-ins**: after each medicine reminder sends, a low-key "did you take
+  it?" goes out ~45 min later; a patient "OK/haan/liya" is logged confirmed,
+  silence becomes no_response — and the reply re-opens the free 24h WhatsApp
+  window (dual purpose, commented so it isn't dropped). **Patient history
+  view**: editable name/age/phone, all regimens with active/past + adherence
+  status, add prescription (manual text + optional attachment, no OCR), add
+  follow-up (optional date/note), and report upload reworked to a
+  **notification-only doorbell** (master-plan guardrail #1 — report content
+  never travels over WhatsApp). New tables: adherence_checkins, prescriptions,
+  follow_ups, clinic_instruction_hints.
 - **2026-07-21 — Session 9: simplification & staff surface (user-requested
   improvement pass).** Infra diet: Redis/Postgres/Docker gone — SQLite +
   in-memory state + one worker is the blessed setup. One combined log at

@@ -147,7 +147,8 @@ def _convo(session_factory, phone="+919812345678"):
 def test_booking_schedules_reminder_and_lifecycle(session_factory, far_slot_clinic):
     clinic = far_slot_clinic
     send = _convo(session_factory)
-    send("Hi"), send("1"), send("1"), send("1")          # book slot #1
+    # New → Choose another date → the (only) available date → first slot → yes.
+    send("Hi"), send("1"), send("1"), send("3"), send("1"), send("1"), send("1")
 
     from sqlalchemy import select
 
@@ -162,8 +163,9 @@ def test_booking_schedules_reminder_and_lifecycle(session_factory, far_slot_clin
         assert clinic.name in reminder.payload["text"]
         original_reminder_id = reminder.id
 
-    # Reschedule → old reminder cancelled, exactly one fresh pending.
-    send("1"), send("1"), send("2"), send("1")
+    # Reschedule (one upcoming → day picker) → Choose another date → date →
+    # a different slot → confirm. Old reminder cancelled, one fresh pending.
+    send("1"), send("2"), send("3"), send("1"), send("1"), send("1")
     with session_factory() as session:
         [appt] = session.execute(select(Appointment)).scalars().all()
         rows = reminders.list_for_ref(session, clinic_id=clinic.id, ref_id=appt.id)
@@ -173,8 +175,8 @@ def test_booking_schedules_reminder_and_lifecycle(session_factory, far_slot_clin
         assert cancelled[0].id == original_reminder_id
         assert ensure_utc(pending[0].send_at) == ensure_utc(appt.slot_start) - timedelta(hours=24)
 
-    # Cancel the appointment → nothing left pending.
-    send("1"), send("2")
+    # Cancel the appointment (one upcoming → confirm) → nothing left pending.
+    send("1"), send("3"), send("1")
     with session_factory() as session:
         [appt] = session.execute(select(Appointment)).scalars().all()
         assert appt.status == "cancelled"

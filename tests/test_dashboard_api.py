@@ -181,39 +181,49 @@ def test_staff_message_blocked_without_consent(client, channel, session_factory,
     assert channel.sent == []
 
 
-def test_report_upload_sends_media(client, channel, seeded, monkeypatch, tmp_path):
+def test_report_ready_is_notify_only_no_content(client, channel, seeded, monkeypatch, tmp_path):
+    """Master-plan guardrail #1: report-ready is a DOORBELL. The file is stored
+    privately; the WhatsApp message carries a notification, never the file or
+    any content/link."""
     import app.internal_api as internal_api
 
-    monkeypatch.setattr(settings, "public_base_url", "https://clinic.example")
-    monkeypatch.setattr(internal_api, "MEDIA_DIR", tmp_path)
+    media_dir = tmp_path / "media"          # dedicated dir (tmp_path also holds the test DB)
+    monkeypatch.setattr(internal_api, "MEDIA_DIR", media_dir)
 
     response = client.post(
         "/internal/reports",
-        data={
-            "clinic_whatsapp_number": CLINIC_NUMBER,
-            "patient_phone": PATIENT_PHONE,
-            "caption": "",
-        },
+        data={"clinic_whatsapp_number": CLINIC_NUMBER, "patient_phone": PATIENT_PHONE},
         files={"file": ("Asha blood report.pdf", b"%PDF-1.4 fake", "application/pdf")},
         headers=AUTH,
     )
     assert response.status_code == 200, response.text
-    stored = response.json()["stored_name"]
-    assert stored.endswith(".pdf") and "Asha" not in stored   # unguessable, no PHI
-    assert (tmp_path / stored).read_bytes().startswith(b"%PDF")
-
+    assert response.json()["stored"] is True
+    # File landed on disk under an unguessable name (no PHI in the name)…
+    [stored] = list(media_dir.iterdir())
+    assert stored.suffix == ".pdf" and "Asha" not in stored.name
+    # …but the message has NO media and no link to it.
     [sent] = channel.sent
-    assert sent.media_urls == [f"https://clinic.example/media/{stored}"]
-    assert "Mehra Eye Clinic" in sent.text                    # default caption
+    assert sent.media_urls == []
+    assert "http" not in sent.text
+    assert "ready" in sent.text.lower()
 
 
-def test_report_upload_rejects_bad_type_and_needs_public_url(
-    client, seeded, monkeypatch, tmp_path
-):
+def test_report_ready_works_without_attachment(client, channel, seeded):
+    """The attachment is optional — a notification with no file still sends."""
+    response = client.post(
+        "/internal/reports",
+        data={"clinic_whatsapp_number": CLINIC_NUMBER, "patient_phone": PATIENT_PHONE},
+        headers=AUTH,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["stored"] is False
+    assert len(channel.sent) == 1
+
+
+def test_report_ready_rejects_bad_file_type(client, seeded, monkeypatch, tmp_path):
     import app.internal_api as internal_api
 
     monkeypatch.setattr(internal_api, "MEDIA_DIR", tmp_path)
-    monkeypatch.setattr(settings, "public_base_url", "https://clinic.example")
     bad = client.post(
         "/internal/reports",
         data={"clinic_whatsapp_number": CLINIC_NUMBER, "patient_phone": PATIENT_PHONE},
@@ -221,15 +231,6 @@ def test_report_upload_rejects_bad_type_and_needs_public_url(
         headers=AUTH,
     )
     assert bad.status_code == 415
-
-    monkeypatch.setattr(settings, "public_base_url", "")
-    no_url = client.post(
-        "/internal/reports",
-        data={"clinic_whatsapp_number": CLINIC_NUMBER, "patient_phone": PATIENT_PHONE},
-        files={"file": ("report.pdf", b"%PDF", "application/pdf")},
-        headers=AUTH,
-    )
-    assert no_url.status_code == 409
 
 
 def test_dashboard_page_is_served(client):

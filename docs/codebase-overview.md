@@ -333,9 +333,14 @@ Current states:
 
 - `main_menu`
 - `awaiting_reception_message`
-- `booking_pick_slot`
+- `booking_menu` (New / Reschedule / Cancel submenu)
+- `booking_pick_day`
+- `booking_pick_date` ("choose another date" branch)
+- `booking_pick_slot` (one day's slots, paged 8-at-a-time)
 - `booking_confirm`
-- `booking_manage`
+- `booking_pick_appt` (reschedule/cancel with several upcoming)
+- `booking_cancel_confirm` (explicit yes/no before cancelling)
+- `booking_offer_new` ("book a new one instead?")
 
 Unknown/corrupt states self-heal by resetting the patient to the main menu.
 
