@@ -5,7 +5,7 @@ falls back instead of crashing.
 import pytest
 
 from app.conversation import InMemoryConversationStore
-from app.handlers import clinic_info, menu
+from app.handlers import clinic_info, medicines, menu
 from app.handlers.router import handle_message
 from app.repositories import audit
 from tests.conftest import FakeChannel, make_inbound
@@ -41,17 +41,17 @@ def test_first_message_shows_menu(session_factory, clinic, channel, store):
 def test_menu_choices_route_distinctly(session_factory, clinic, channel, store):
     _send(channel, store, session_factory, "Hi")                    # → main_menu
     # No profile seeded here: item 2 answers with its graceful fallback —
-    # still observably distinct from item 4's stub.
+    # still observably distinct from item 4's medicine list (empty here).
     reply_2 = _send(channel, store, session_factory, "2")
     reply_4 = _send(channel, store, session_factory, "4")
     assert reply_2 == clinic_info.TIMINGS_NOT_SET
-    assert reply_4 == menu.STUB_REPLIES["4"]
+    assert reply_4 == medicines.EMPTY_TEXT
     assert reply_2 != reply_4
 
 
 def test_spelled_out_and_decorated_digits(session_factory, clinic, channel, store):
     _send(channel, store, session_factory, "Hi")
-    assert _send(channel, store, session_factory, "four") == menu.STUB_REPLIES["4"]
+    assert _send(channel, store, session_factory, "four") == medicines.EMPTY_TEXT
     assert _send(channel, store, session_factory, " 5. ") == menu.STUB_REPLIES["5"]
 
 
@@ -73,7 +73,7 @@ def test_two_step_reception_flow_proves_fsm(session_factory, clinic, channel, st
         assert event.payload == {"message_id": "SM99"}
 
     # Back in main_menu: digits route again.
-    assert _send(channel, store, session_factory, "4") == menu.STUB_REPLIES["4"]
+    assert _send(channel, store, session_factory, "4") == medicines.EMPTY_TEXT
 
 
 def test_unmatched_input_gets_fallback_not_crash(session_factory, clinic, channel, store):
@@ -97,7 +97,7 @@ def test_expired_state_regreets(session_factory, clinic, channel):
 
     _send(channel, store, session_factory, "Hi")
     clock["t"] = 50.0
-    assert _send(channel, store, session_factory, "4") == menu.STUB_REPLIES["4"]
+    assert _send(channel, store, session_factory, "4") == medicines.EMPTY_TEXT
 
     clock["t"] = 200.0  # past the (refreshed) TTL → state gone
     reply = _send(channel, store, session_factory, "4")
@@ -116,7 +116,7 @@ def test_tapped_option_routes_like_typed_digit(session_factory, clinic, channel,
         session_factory=session_factory,
         store=store,
     )
-    assert channel.sent[-1].as_plain_text() == menu.STUB_REPLIES["4"]
+    assert channel.sent[-1].as_plain_text() == medicines.EMPTY_TEXT
 
 
 def test_menu_carries_tappable_options(session_factory, clinic, channel, store):
@@ -135,4 +135,4 @@ def test_unknown_state_self_heals(session_factory, clinic, channel, store):
     store.set(clinic.id, PATIENT_PHONE, ConversationState("no_such_state"))
     reply = _send(channel, store, session_factory, "4")
     assert "1. Book appointment" in reply       # menu re-shown
-    assert _send(channel, store, session_factory, "4") == menu.STUB_REPLIES["4"]
+    assert _send(channel, store, session_factory, "4") == medicines.EMPTY_TEXT

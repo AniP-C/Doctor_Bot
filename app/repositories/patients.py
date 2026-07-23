@@ -1,5 +1,6 @@
 """Patient access, always clinic-scoped."""
 import uuid
+from datetime import datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -58,10 +59,17 @@ def list_patients(
     clinic_id: uuid.UUID,
     q: str | None = None,
     limit: int = 200,
+    visited_only: bool = False,
 ) -> list[Patient]:
     """Dashboard list/search (Session 9): newest first, optional name/phone
-    substring filter."""
+    substring filter. visited_only narrows to actual clinic patients — those
+    marked visited at least once, or pre-registered by reception (manual) —
+    hiding WhatsApp-only contacts (the Patients-tab default)."""
     stmt = select(Patient).where(Patient.clinic_id == clinic_id)
+    if visited_only:
+        stmt = stmt.where(
+            or_(Patient.first_visited_at.is_not(None), Patient.source == "manual")
+        )
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(
@@ -72,6 +80,23 @@ def list_patients(
             stmt.order_by(Patient.created_at.desc()).limit(limit)
         ).scalars()
     )
+
+
+def mark_visited(session: Session, patient: Patient, *, when: datetime) -> None:
+    """First 'Mark visited' on any of the patient's appointments promotes
+    them from WhatsApp contact to actual patient (Patients-tab membership).
+    Only the FIRST visit is recorded; later visits leave it untouched."""
+    if patient.first_visited_at is None:
+        patient.first_visited_at = when
+        session.flush()
+
+
+def touch_last_inbound(session: Session, patient: Patient, *, when: datetime) -> None:
+    """Stamp the patient's most recent inbound message time — called on every
+    inbound WhatsApp message (new or returning patient). Drives the dashboard's
+    WhatsApp 24h reply-window indicator."""
+    patient.last_inbound_at = when
+    session.flush()
 
 
 def count_patients(session: Session, *, clinic_id: uuid.UUID) -> int:

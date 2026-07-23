@@ -14,3 +14,7 @@ from app.channels.base import Option
 class Reply:
     text: str
     options: list[Option] = field(default_factory=list)
+    # Publicly fetchable URLs (report-template button-tap delivery pass) —
+    # lets an out-of-band handler (e.g. the SEND_REPORT_HERE tap) reply with
+    # an attachment, same as the staff-side report send.
+    media_urls: list[str] = field(default_factory=list)

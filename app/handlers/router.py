@@ -27,14 +27,16 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.channels.base import InboundMessage, MessagingChannel, OutboundMessage
 from app.conversation import ConversationState, ConversationStore, get_conversation_store
 from app.db import get_session_factory, tenant_session
-from app.handlers import booking, clinic_info, menu
+from app.handlers import booking, clinic_info, medicines, menu
 from app.handlers.identity import ensure_patient
 from app.handlers.reply import Reply
 from app.handlers.source_token import parse_source_token
 from app.intent import Intent, get_intent_classifier
 from app.models import Clinic, Patient
-from app.repositories import audit, clinic_profiles, clinics, unmatched_messages
+from app.repositories import audit, clinic_profiles, clinics, reception, unmatched_messages
 from app.scheduling import adherence as adherence_flow
+from app.scheduling import reports as reports_flow
+from app.scheduling import reviews as reviews_flow
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +71,14 @@ def handle_message(
     token = parse_source_token(msg.text)
 
     with factory() as session:
-        clinic = clinics.get_clinic_by_whatsapp_number(session, msg.recipient)
+        # Active-only: a deactivated ("removed") clinic resolves to None here,
+        # identical to an unregistered number — no patient-facing difference.
+        clinic = clinics.get_active_clinic_by_whatsapp_number(session, msg.recipient)
     if clinic is None:
         logger.error(
-            "No clinic configured for inbound number %r — dropping message %s "
-            "(seed one with scripts/create_clinic.py)",
+            "No active clinic configured for inbound number %r — dropping "
+            "message %s (seed one with scripts/create_clinic.py, or it may "
+            "have been deactivated)",
             msg.recipient,
             msg.message_id,
         )
@@ -89,11 +94,54 @@ def handle_message(
         )
         current = store.get(clinic.id, msg.sender)
 
-        # Adherence check-in confirmation (Session 9): a patient replying "OK"
-        # to "did you take your medicine?" is logged here. Only outside
-        # multi-step flows (state main_menu or none) — during booking a "yes"
-        # belongs to the booking flow, never to a check-in.
-        if (
+        # Medicine dose button tap (✅ Taken / Skipped): record adherence for
+        # that exact dose and ack. Handled first — the interactive id isn't a
+        # menu digit, and it's an unambiguous out-of-band action, so we keep the
+        # patient in whatever state they were in (e.g. mid-booking) rather than
+        # resetting them.
+        dose_ack = adherence_flow.try_record_dose_tap(
+            session,
+            clinic_id=clinic.id,
+            patient_id=patient.id,
+            interactive_id=msg.interactive_id,
+        )
+        # Report-template button tap ("Send Report Here"): the tap itself
+        # reopens the 24h window, so we reply immediately with the pending
+        # file (or the plain notice if none was attached).
+        report_result = reports_flow.try_deliver_report(
+            session,
+            clinic_id=clinic.id,
+            patient_id=patient.id,
+            interactive_id=msg.interactive_id,
+        )
+        # Two-step Google Review tap (1–5 stars): resolve the pending ask.
+        review_ack = reviews_flow.try_record_review_tap(
+            session,
+            clinic=clinic,
+            patient_id=patient.id,
+            interactive_id=msg.interactive_id,
+        )
+        if dose_ack is not None:
+            reply = Reply(dose_ack)
+            next_state = current or ConversationState(MAIN_MENU)
+        elif report_result is not None:
+            text, media_urls = report_result
+            audit.log_event(
+                session,
+                clinic_id=clinic.id,
+                patient_id=patient.id,
+                event_type="report_delivered_via_button",
+                payload={"has_file": bool(media_urls)},
+            )
+            reply = Reply(text, media_urls=media_urls)
+            next_state = current or ConversationState(MAIN_MENU)
+        elif review_ack is not None:
+            reply = Reply(review_ack)
+            next_state = current or ConversationState(MAIN_MENU)
+        # Adherence confirmation by TYPED reply (Session 9 fallback): "OK" to a
+        # dose. Only outside multi-step flows (state main_menu or none) — during
+        # booking a "yes" belongs to the booking flow, never to a check-in.
+        elif (
             not msg.interactive_id
             and (current is None or current.state == MAIN_MENU)
             and adherence_flow.try_confirm_from_reply(
@@ -126,7 +174,10 @@ def handle_message(
     )
     store.set(clinic.id, msg.sender, next_state)
     channel.send(
-        OutboundMessage(to=msg.sender, text=reply.text, options=reply.options)
+        OutboundMessage(
+            to=msg.sender, text=reply.text, options=reply.options,
+            media_urls=reply.media_urls,
+        )
     )
 
 
@@ -165,9 +216,18 @@ def _route(
         )
 
     if current.state == AWAITING_RECEPTION_MESSAGE:
-        # Id only in the audit payload — message bodies never go in the
-        # (immutable) audit log. Reception reads the actual text in the
-        # WhatsApp thread; a proper relay/inbox is a later session.
+        # Store the message text in the reception inbox (a deletable table that
+        # can hold raw patient text) so staff see it on the dashboard's
+        # Reception tab. The audit log still gets an id-only event — bodies
+        # never go in the immutable audit log.
+        if text.strip():
+            reception.create(
+                session,
+                clinic_id=clinic.id,
+                patient_id=patient.id,
+                text=text,
+                message_id=msg.message_id,
+            )
         audit.log_event(
             session,
             clinic_id=clinic.id,
@@ -191,6 +251,12 @@ def _route(
             item = "timings" if choice == "2" else "services"
             return (
                 _profile_reply(session, clinic, item),
+                ConversationState(MAIN_MENU),
+            )
+        if choice == "4":
+            # The patient's own active medicine list (from medicine_regimens).
+            return (
+                medicines.show(session, clinic, patient),
                 ConversationState(MAIN_MENU),
             )
         if choice is not None:

@@ -44,6 +44,10 @@ def seeded(session_factory, clinic):
             session, clinic_id=clinic.id, phone_e164=PATIENT_PHONE, name="Asha",
             source="qr", campaign="reception",
         )
+        # Keeps the WhatsApp reply window open, matching a real patient who
+        # just messaged the clinic — most dashboard-send tests assume a
+        # direct free-form send, not the window-closed template fallback.
+        patients.touch_last_inbound(session, patient, when=now)
         consents.record_consent(
             session, clinic_id=clinic.id, patient_id=patient.id,
             consent_type="service", channel="fake",
@@ -218,6 +222,60 @@ def test_report_ready_works_without_attachment(client, channel, seeded):
     assert response.status_code == 200, response.text
     assert response.json()["stored"] is False
     assert len(channel.sent) == 1
+
+
+def test_report_send_file_attaches_document(client, channel, seeded, monkeypatch, tmp_path):
+    """Opt-in delivery: send_file=true + a file + PUBLIC_BASE_URL configured
+    sends the PDF as a WhatsApp document (media_urls populated)."""
+    import app.internal_api as internal_api
+    from app.config import settings
+
+    monkeypatch.setattr(internal_api, "MEDIA_DIR", tmp_path / "media")
+    monkeypatch.setattr(settings, "public_base_url", "https://example.ngrok-free.app")
+
+    response = client.post(
+        "/internal/reports",
+        data={"clinic_whatsapp_number": CLINIC_NUMBER, "patient_phone": PATIENT_PHONE,
+              "send_file": "true"},
+        files={"file": ("Asha blood report.pdf", b"%PDF-1.4 fake", "application/pdf")},
+        headers=AUTH,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["file_sent"] is True
+    [sent] = channel.sent
+    assert len(sent.media_urls) == 1
+    assert sent.media_urls[0].startswith("https://example.ngrok-free.app/media/")
+    assert "Asha" not in sent.media_urls[0]        # UUID name, no PHI
+
+
+def test_report_send_file_requires_a_file(client, channel, seeded):
+    """send_file=true with no attachment is a clear 422, not a silent doorbell."""
+    response = client.post(
+        "/internal/reports",
+        data={"clinic_whatsapp_number": CLINIC_NUMBER, "patient_phone": PATIENT_PHONE,
+              "send_file": "true"},
+        headers=AUTH,
+    )
+    assert response.status_code == 422
+    assert channel.sent == []
+
+
+def test_report_send_file_requires_public_base_url(client, channel, seeded, monkeypatch, tmp_path):
+    """Without PUBLIC_BASE_URL there's no URL for WhatsApp to fetch — 422, not 500."""
+    import app.internal_api as internal_api
+    from app.config import settings
+
+    monkeypatch.setattr(internal_api, "MEDIA_DIR", tmp_path / "media")
+    monkeypatch.setattr(settings, "public_base_url", "")
+    response = client.post(
+        "/internal/reports",
+        data={"clinic_whatsapp_number": CLINIC_NUMBER, "patient_phone": PATIENT_PHONE,
+              "send_file": "true"},
+        files={"file": ("r.pdf", b"%PDF-1.4 fake", "application/pdf")},
+        headers=AUTH,
+    )
+    assert response.status_code == 422
+    assert channel.sent == []
 
 
 def test_report_ready_rejects_bad_file_type(client, seeded, monkeypatch, tmp_path):

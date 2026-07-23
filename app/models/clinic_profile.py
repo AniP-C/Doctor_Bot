@@ -35,6 +35,10 @@ class ClinicProfile(Base):
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
     timings: Mapped[dict[str, Any] | None] = mapped_column(JSONPayload, nullable=True)
     services: Mapped[list[Any] | None] = mapped_column(JSONPayload, nullable=True)
+    # The clinic's Google review link — sent on a positive tap in the
+    # two-step review flow (app/scheduling/reviews.py). Nullable; unset means
+    # that flow logs a warning and skips the link until an operator sets one.
+    google_review_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

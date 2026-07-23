@@ -9,14 +9,30 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # Which channel adapter to use: "twilio" now, "meta" for v1.
-    channel_provider: str = "twilio"
+    # Which channel adapter to use: "twilio" (POC) or "meta" (WhatsApp Cloud API).
+    channel_provider: str = "meta"
 
     # --- Twilio (POC) ---
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     # Sandbox default. Replace with your registered sender for the live pilot.
     twilio_whatsapp_from: str = "whatsapp:+14155238886"
+
+    # --- Meta WhatsApp Cloud API (v1) ---
+    # Permanent (system-user) access token from the Meta App dashboard.
+    meta_access_token: str = ""
+    # The sender's Phone Number ID (NOT the display number) — Graph path segment.
+    meta_phone_number_id: str = ""
+    # Your own secret, echoed back during GET webhook verification. Pick any
+    # long random string and enter the SAME value in the Meta webhook config.
+    meta_verify_token: str = ""
+    # App Secret (App dashboard → Settings → Basic). Signs inbound webhooks;
+    # keep set in production so signature validation can fail closed.
+    meta_app_secret: str = ""
+    # Graph API version for the messages endpoint.
+    meta_api_version: str = "v21.0"
+    # Verify the X-Hub-Signature-256 on inbound Meta webhooks. Keep ON in prod.
+    validate_meta_signature: bool = True
 
     # Send tappable WhatsApp list/button menus (Session 9). Typed numbers
     # always work; flip this off to force plain numbered text everywhere.
@@ -62,14 +78,26 @@ class Settings(BaseSettings):
     # Open-ended regimens pre-generate this many days of reminders.
     medicine_reminder_horizon_days: int = 30
 
-    # --- Medicine adherence check-ins (Session 9) ---
-    # After each medicine reminder is sent, a short "did you take it?" follow-up
-    # goes out this many minutes later. Off → no check-ins scheduled.
+    # --- Medicine adherence (Session 9; one-tap buttons on the dose) ---
+    # Each medicine dose reminder carries ✅ Taken / Skipped buttons and opens an
+    # adherence check-in for that dose. Off → no adherence tracking.
     adherence_checkins_enabled: bool = True
-    adherence_checkin_delay_minutes: int = 45
-    # A patient reply within this window (from when the check-in was sent)
-    # counts as confirmation; after it, the check-in is logged no_response.
+    # A patient tap/reply within this window (from dose delivery) counts as a
+    # response; after it, the dose is logged no_response.
     adherence_response_window_hours: int = 6
+
+    # --- Report delivery via WhatsApp template (24h-window-closed pass) ---
+    # Must already exist and be APPROVED as a Utility template in the Meta
+    # Business Manager under this exact name, with a quick-reply button whose
+    # payload matches REPORT_BUTTON_PAYLOAD in app/handlers/router.py
+    # ("SEND_REPORT_HERE"). This app sends the template; it cannot create or
+    # approve it.
+    report_template_name: str = "portal_report_alert"
+    report_template_language: str = "en_US"
+
+    # --- Two-step Google Review flow ---
+    # Hours after "Mark visited" before the review ask fires.
+    review_request_delay_hours: int = 3
 
 
 settings = Settings()

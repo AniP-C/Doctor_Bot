@@ -43,15 +43,30 @@ Implemented sessions/features:
   send via `PUBLIC_BASE_URL/media/…`.
 - One combined log at `logs/bot.log`.
 
+Also added (2026-07-23 dashboard/patient-flow pass):
+
+- Multi-clinic dashboard isolation: admin token (shared INTERNAL_API_TOKEN) sees
+  all clinics; per-clinic `dashboard_token` scopes the dashboard to one clinic
+  (no picker). Set with `scripts/set_clinic_token.py`.
+- Manual patient add from the dashboard (`POST /internal/patients`, no consent —
+  the patient must message the clinic before any send is allowed).
+- One-tap medicine adherence: dose reminders carry ✅ Taken / Skipped buttons;
+  the tap records adherence for that dose (no separate check-in message).
+- Patient menu item 4 now lists the patient's active medicines.
+- Reception inbox: "Talk to reception" messages are stored and shown on a
+  dashboard Reception tab (reply + mark handled).
+- Mark-visited: `POST /internal/appointments/{id}/complete` drops an appointment
+  from the upcoming schedule.
+
 Not implemented yet:
 
 - Report-ready notification flow on the patient side (menu item 5 stub).
 - Review flow.
 - Broadcast campaigns.
 - Multilingual menu layer.
-- Meta Cloud API adapter.
 - Full STOP/opt-out hardening pass.
-- Per-user staff auth (dashboard uses the shared bearer token).
+- Per-user staff auth with accounts/roles (tokens are per-clinic/admin, not
+  per-user).
 - Any LLM/AI clinical flow (by design — AI only picks intent labels).
 
 ## 2. Tech Stack

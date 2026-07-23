@@ -16,11 +16,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
+UNMATCHED_STATUSES = ("open", "handled")
+
 
 class UnmatchedMessage(Base):
     __tablename__ = "unmatched_messages"
     __table_args__ = (
         Index("ix_unmatched_messages_clinic_created", "clinic_id", "created_at"),
+        Index("ix_unmatched_messages_clinic_status", "clinic_id", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -34,6 +37,10 @@ class UnmatchedMessage(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     # Provider message id, for cross-referencing while debugging.
     message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # open = still needs a look; handled = staff resolved it (replied, called
+    # the patient, or otherwise dealt with it). Without this the queue never
+    # shrank — replying left the item looking identical to an unanswered one.
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

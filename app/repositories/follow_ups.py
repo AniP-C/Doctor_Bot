@@ -8,6 +8,22 @@ from sqlalchemy.orm import Session
 from app.models import FollowUp
 
 
+def get(
+    session: Session, *, clinic_id: uuid.UUID, follow_up_id: uuid.UUID
+) -> FollowUp | None:
+    return session.execute(
+        select(FollowUp).where(
+            FollowUp.clinic_id == clinic_id, FollowUp.id == follow_up_id
+        )
+    ).scalar_one_or_none()
+
+
+def mark_done(session: Session, follow_up: FollowUp) -> FollowUp:
+    follow_up.status = "done"
+    session.flush()
+    return follow_up
+
+
 def create_follow_up(
     session: Session,
     *,

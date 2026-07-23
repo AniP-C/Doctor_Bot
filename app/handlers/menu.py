@@ -5,7 +5,8 @@ native list message (tap to choose); wherever that isn't possible the
 adapter falls back to the same old numbered text. Typing the number always
 works — taps and typed digits hit the exact same routing (`match_choice`).
 
-Items 4 and 5 are stubs until their sessions land (8's chat side, 10).
+Item 4 (medicine reminders) is handled by handlers/medicines.py; item 5
+(report status) is still a stub until its session lands (10).
 """
 from app.channels.base import Option
 from app.handlers.reply import Reply
@@ -21,11 +22,9 @@ MENU_OPTIONS = [
 
 MENU_PROMPT = "What would you like to do?"
 
-# Stub replies, distinct per item so routing is observable. Replaced by real
-# handlers in: 4 → Session 8 (chat side pending), 5 → Session 10.
-# (2/3 became real in Session 4, 1 in Session 6.)
+# Stub replies, distinct per item so routing is observable. (1 became real in
+# Session 6, 2/3 in Session 4, 4 in the medicines handler; 5 → Session 10.)
 STUB_REPLIES = {
-    "4": "Medicine reminders are coming soon.",
     "5": "Report status checks are coming soon.",
 }
 

@@ -8,6 +8,31 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
 
+class ChannelSendError(RuntimeError):
+    """Provider-neutral outbound send failure.
+
+    Adapters raise this (instead of leaking httpx/provider exceptions) so
+    callers — the reminder worker, the staff API — can surface a useful,
+    provider-agnostic error. `code` is the provider's numeric error code when
+    available; `needs_template` flags the specific WhatsApp case where the
+    message was refused because it's outside the 24-hour customer-service
+    window and an approved template is required.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int | None = None,
+        status_code: int | None = None,
+        needs_template: bool = False,
+    ):
+        self.code = code
+        self.status_code = status_code
+        self.needs_template = needs_template
+        super().__init__(message)
+
+
 @dataclass
 class Option:
     """One tappable choice on an outbound message (Session 9).
@@ -55,6 +80,19 @@ class OutboundMessage:
     options: list[Option] = field(default_factory=list)
     # Publicly fetchable URLs (report PDFs etc. — Session 9 staff sends).
     media_urls: list[str] = field(default_factory=list)
+    # An approved WhatsApp message TEMPLATE (Business-Initiated Conversation
+    # pass): the ONLY way to reach a patient once the 24h reply window is
+    # closed. Setting this takes over the send entirely — `text`/`options`/
+    # `media_urls` are ignored; the template's own approved content and
+    # buttons are what's shown. The template must already exist and be
+    # APPROVED in the Meta Business Manager under this exact name — this app
+    # cannot create or approve templates, only send previously-approved ones.
+    template_name: str | None = None
+    template_language: str = "en_US"
+    # Optional {{1}}, {{2}}, ... body substitutions, in order, if the
+    # approved template has dynamic placeholders. Most fixed-copy templates
+    # (e.g. the report-alert template) need none of these.
+    template_body_params: list[str] = field(default_factory=list)
 
     def as_plain_text(self) -> str:
         """The numbered-text rendering of this message — the universal

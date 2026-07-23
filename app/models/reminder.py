@@ -16,7 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, JSONPayload
 
-REMINDER_KINDS = ("appointment", "medicine", "follow_up", "broadcast")
+REMINDER_KINDS = ("appointment", "medicine", "follow_up", "broadcast", "review_request")
 REMINDER_STATUSES = ("pending", "sent", "failed", "cancelled")
 
 ReminderKind = Enum(

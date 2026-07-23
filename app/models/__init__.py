@@ -11,9 +11,12 @@ from app.models.consent import CONSENT_TYPES, ConsentRecord
 from app.models.follow_up import FOLLOW_UP_STATUSES, FollowUp
 from app.models.instruction_hint import ClinicInstructionHint
 from app.models.patient import Patient
+from app.models.pending_report import PENDING_REPORT_STATUSES, PendingReportDelivery
 from app.models.prescription import Prescription
+from app.models.reception import RECEPTION_STATUSES, ReceptionRequest
 from app.models.regimen import MedicineRegimen
 from app.models.reminder import ScheduledReminder
+from app.models.review_request import REVIEW_REQUEST_STATUSES, ReviewRequest
 from app.models.unmatched import UnmatchedMessage
 
 __all__ = [
@@ -30,8 +33,14 @@ __all__ = [
     "FOLLOW_UP_STATUSES",
     "FollowUp",
     "MedicineRegimen",
+    "PENDING_REPORT_STATUSES",
     "Patient",
+    "PendingReportDelivery",
     "Prescription",
+    "RECEPTION_STATUSES",
+    "REVIEW_REQUEST_STATUSES",
+    "ReceptionRequest",
+    "ReviewRequest",
     "ScheduledReminder",
     "UnmatchedMessage",
 ]

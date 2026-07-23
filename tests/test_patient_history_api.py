@@ -170,4 +170,34 @@ def test_add_follow_up_optional_fields(client, patient):
     ).json()
     assert len(detail["follow_ups"]) == 1
     assert detail["follow_ups"][0]["note"] == "Review sugar levels"
-    assert detail["adherence"] == {"confirmed": 0, "awaiting": 0, "no_response": 0}
+    assert detail["adherence"] == {"confirmed": 0, "awaiting": 0,
+                                    "no_response": 0, "skipped": 0}
+
+
+def test_follow_up_mark_done(client, patient):
+    created = client.post(
+        f"/internal/patients/{patient.id}/follow-ups",
+        json={"clinic_whatsapp_number": CLINIC_NUMBER, "entered_by": "dr",
+              "note": "Review sugar levels"},
+        headers=AUTH,
+    ).json()
+    follow_up_id = created["follow_up_id"]
+
+    detail = client.get(
+        f"/internal/patients/{patient.id}",
+        params={"clinic_whatsapp_number": CLINIC_NUMBER}, headers=AUTH,
+    ).json()
+    assert detail["follow_ups"][0]["status"] == "open"
+
+    done = client.post(
+        f"/internal/patients/{patient.id}/follow-ups/{follow_up_id}/done",
+        json={"clinic_whatsapp_number": CLINIC_NUMBER}, headers=AUTH,
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["status"] == "done"
+
+    detail = client.get(
+        f"/internal/patients/{patient.id}",
+        params={"clinic_whatsapp_number": CLINIC_NUMBER}, headers=AUTH,
+    ).json()
+    assert detail["follow_ups"][0]["status"] == "done"

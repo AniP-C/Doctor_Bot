@@ -25,7 +25,13 @@ import httpx
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client
 
-from app.channels.base import InboundMessage, MessagingChannel, Option, OutboundMessage
+from app.channels.base import (
+    ChannelSendError,
+    InboundMessage,
+    MessagingChannel,
+    Option,
+    OutboundMessage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +188,17 @@ class TwilioChannel(MessagingChannel):
         )
 
     def send(self, message: OutboundMessage) -> str:
+        if message.template_name:
+            # Twilio templates are Content API entries with their own
+            # provisioning/approval flow, distinct from Meta's; the app is
+            # built against CHANNEL_PROVIDER=meta for the template-send
+            # pass. Fail loud rather than silently sending the wrong thing
+            # (or nothing) for a message meant to reach a closed-window patient.
+            raise ChannelSendError(
+                "Template sends are not implemented on the Twilio adapter "
+                "(switch CHANNEL_PROVIDER=meta, or add Twilio Content API "
+                "template support here)."
+            )
         if message.options and self._interactive:
             try:
                 return self._send_interactive(message)

@@ -110,6 +110,33 @@ def test_message_without_token_still_works(session_factory, clinic):
     assert len(channel.sent) == 1
 
 
+def test_last_inbound_at_stamped_on_every_message(session_factory, clinic):
+    """Drives the dashboard's WhatsApp 24h reply-window indicator: every
+    inbound message (new contact and every return visit) must stamp it."""
+    channel = FakeChannel()
+    handle_message(
+        channel, make_inbound("Hi", message_id="SM1"),
+        session_factory=session_factory, store=InMemoryConversationStore(),
+    )
+    with session_factory() as session:
+        patient = patients.get_patient_by_phone(
+            session, clinic_id=clinic.id, phone_e164=PATIENT_PHONE
+        )
+        first_stamp = patient.last_inbound_at
+        assert first_stamp is not None
+
+    handle_message(
+        channel, make_inbound("Still here", message_id="SM2"),
+        session_factory=session_factory, store=InMemoryConversationStore(),
+    )
+    with session_factory() as session:
+        patient = patients.get_patient_by_phone(
+            session, clinic_id=clinic.id, phone_e164=PATIENT_PHONE
+        )
+        assert patient.last_inbound_at is not None
+        assert patient.last_inbound_at >= first_stamp
+
+
 def test_unknown_clinic_number_drops_message(session_factory, clinic):
     channel = FakeChannel()
     handle_message(

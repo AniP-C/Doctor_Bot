@@ -1,76 +1,257 @@
 # Runbook
 
-How to run this locally, day to day. (Deploy/incident procedures get added
-here once there's a real deployment — POC only for now.)
+How to run this locally, day to day, plus the multi-clinic model and where
+things live. This file is the one to keep updated as the setup changes —
+treat it as the source of truth over memory/chat history.
 
-## Running the app + Twilio sandbox locally
+**Current channel: `CHANNEL_PROVIDER=meta`** (WhatsApp Cloud API). Twilio
+still exists as a fallback provider (`CHANNEL_PROVIDER=twilio`) but isn't
+what's configured right now — see [Provider config](#provider-config-env) if
+you need to switch back.
 
-Two terminals, both from the repo root.
+---
 
-**Terminal 1 — the app:**
-```bash
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8001
-```
-Add `--reload` while actively editing code. **Env vars are only read at
-startup** — `--reload` does NOT pick up `.env` changes, so any edit to
-`.env` needs a full stop/restart of this process.
+## 1. Running the app
 
-Port 8000 may be occupied by an unrelated project on this machine
-(`uvicorn main:app` from the global Python interpreter) — this repo runs on
-**8001** to avoid clashing with it. Check with:
+One terminal for the app, one for the tunnel.
+
+**App:**
 ```powershell
-Get-CimInstance Win32_Process | Where-Object CommandLine -like "*uvicorn*"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
+- Add `--reload` while actively editing code.
+- **`.env` changes are only read at process startup.** `--reload` reloads
+  changed `.py` files but does **not** re-read `.env` — any `.env` edit
+  (token, phone number id, feature flag) needs a full stop + restart.
+- Port **8001** is this repo's convention (port 8000 may be taken by an
+  unrelated project on this machine).
 
-**Terminal 2 — the tunnel:**
-```bash
+**Tunnel:**
+```powershell
 ngrok http 8001
 ```
-Copy the `https://…ngrok-free.app` forwarding URL it prints.
+Copy the `https://…ngrok-free.app` URL it prints, put it in `.env` as
+`PUBLIC_BASE_URL` (no trailing slash), **restart the app**.
 
-### Wiring the tunnel in (every time the ngrok URL changes — i.e. every restart on the free tier)
+### ⚠️ The #1 way this breaks: two servers, wrong one restarted
 
-1. `.env` → set `PUBLIC_BASE_URL` to the new URL (no trailing slash) →
-   restart Terminal 1.
-2. Twilio Console → Messaging → Try it out → Sandbox Settings →
-   "When a message comes in" → `<same URL>/webhook/twilio`, method POST →
-   Save.
+If a server was already running before you start a new one, `uvicorn` on
+port 8001 fails to bind and `--port 0`/autoPort-style tooling may silently
+put the real one on a **different port**. ngrok always forwards to whatever
+port it was told at *its own* startup — not necessarily 8001.
 
-Skipping step 1 → 403 (signature mismatch, since validation checks against
-the exact signed URL). Skipping/mistyping step 2 → 404 (wrong path) or the
-sandbox silently not forwarding.
+**Always confirm what ngrok is actually forwarding to before assuming a
+restart worked:**
+```powershell
+curl http://127.0.0.1:4040/api/tunnels
+```
+Look at `tunnels[0].config.addr` — that's the real local port. Restart
+*that* port's process, not just "the" uvicorn you happen to see in a
+terminal. `Get-NetTCPConnection -LocalPort <port> -State Listen` tells you
+the PID actually bound there; cross-check with
+`(Get-CimInstance Win32_Process -Filter "ProcessId = <pid>").CommandLine`
+before killing anything.
 
 ### Sanity checks
 
-- `http://127.0.0.1:8001/health` → `{"status":"ok","channel":"twilio"}`.
-- ngrok's free-tier browser-warning interstitial (`ERR_NGROK_6024` /
-  "Visit Site") only affects manual browser hits and API testing tools —
-  Twilio's real webhook POSTs are not affected. To manually curl through it,
-  add header `ngrok-skip-browser-warning: true`.
-- Your test phone must have joined the sandbox: WhatsApp `join <keyword>`
-  to `+1 415 523 8886`. That join **lapses after 3 days** — rejoin if
-  messages stop getting replies.
+- Local: `http://127.0.0.1:<port>/health` → `{"status":"ok","channel":"meta"}`.
+- Through the tunnel: `curl https://<ngrok-url>/health` (curl bypasses the
+  browser warning below; a real browser does not).
+- **ngrok free-tier browser warning** (`ERR_NGROK_6024` / "Visit Site"): a
+  real browser hitting the public ngrok URL sees an interstitial page and
+  must click through. This does **not** affect Meta's webhook POSTs or
+  `curl` — only human browser visits. It reappears periodically per browser
+  session; there is no config fix on the free tier (see
+  `https://ngrok.com/docs/errors/err_ngrok_6024` — an authtoken does *not*
+  remove it, only a paid plan does).
+  **Practical fix: don't use the ngrok URL for your own dashboard use.**
+  Reach the dashboard locally instead (see §3) — ngrok is only needed so
+  Meta's servers can reach your webhook from the internet.
 
-## First-time / fresh-checkout setup
+---
 
-```bash
+## 2. URLs
+
+| What | URL |
+|---|---|
+| Dashboard (local, no warning page — use this day to day) | `http://127.0.0.1:<port>/dashboard` |
+| Dashboard (public, via ngrok — click through the warning once) | `https://<ngrok-url>/dashboard` |
+| Health check | `http://127.0.0.1:<port>/health` |
+| Meta webhook (configure this in Meta App Dashboard → WhatsApp → Configuration) | `https://<ngrok-url>/webhook/meta` |
+| Twilio webhook (only if `CHANNEL_PROVIDER=twilio`) | `https://<ngrok-url>/webhook/twilio` |
+| Internal/staff API base (what the dashboard calls) | `http://127.0.0.1:<port>/internal/*` |
+| Report/media files (unguessable names, fetched by WhatsApp) | `https://<ngrok-url>/media/<uuid>` |
+
+`<port>` = whatever `curl http://127.0.0.1:4040/api/tunnels` says right now
+— don't hardcode 8001, confirm it (see §1 warning above).
+
+---
+
+## 3. Staff dashboard & authentication
+
+Open the dashboard, sign in with a **bearer token** (no username/password
+accounts yet — see [Not implemented](codebase-overview.md)).
+
+Two kinds of token:
+
+- **Admin token** = `.env`'s `INTERNAL_API_TOKEN`. Logging in with it shows
+  **every clinic** via a picker in the sidebar, plus an extra **"Clinics
+  (admin)"** nav item for adding/removing clinics and issuing their tokens.
+- **Clinic token** = a per-clinic `dashboard_token`. Logging in with one
+  locks the whole session to **that one clinic only** — no picker, no
+  "Clinics" nav item, and the server itself rejects (`403`) any request for
+  another clinic's data even if someone tries to call the API directly. This
+  is real tenant isolation, not just a hidden UI element.
+
+Check current role from a token without logging in:
+```
+GET /internal/whoami   (Authorization: Bearer <token>)
+→ {"role": "admin", "clinic_id": null}
+→ {"role": "clinic", "clinic_id": "<uuid>"}
+```
+
+### Where the admin token lives
+`.env` → `INTERNAL_API_TOKEN=`. If this is empty **and** no clinic has a
+token set, the `/internal/*` API fails closed (`503`) — nobody can log in
+until at least one is configured.
+
+---
+
+## 4. Adding / removing a clinic
+
+**Two ways — pick whichever fits:**
+
+### A. Dashboard (recommended — token is generated automatically)
+1. Log in with the **admin** token.
+2. Sidebar → **"Clinics (admin)"** → **"+ Add clinic"**.
+3. Fill in name, WhatsApp number (strict E.164 — see warning below),
+   timezone. Submit.
+4. A dashboard token for that clinic is generated on the spot and shown
+   **once** in a copy-able banner. Save it now — it is never shown again
+   (only "Rotate token" from that same screen can issue a new one, which
+   invalidates the old one immediately).
+5. Hand that token to that clinic's staff. They log in with it and see only
+   their own data.
+
+**Remove** = the "Remove" button on the same screen. This is a **soft
+delete**: the clinic's WhatsApp number stops being answered and its
+reminders pause, but nothing is deleted — no patients, appointments, or
+audit history are touched. "Restore" brings it right back. (A hard delete
+isn't offered on purpose — it would either cascade-destroy real patient
+history or leave orphaned rows, for no real benefit over deactivation.)
+
+### B. CLI (scripting/automation, or no admin token handy)
+```powershell
+python -m scripts.create_clinic --name "<name>" --whatsapp-number "<E.164>"
+python -m scripts.set_clinic_token --whatsapp-number "<E.164>"        # auto-generates + prints a token
+python -m scripts.set_clinic_profile --whatsapp-number "<E.164>" --profile-json <path>.json
+```
+There is no CLI equivalent for deactivating a clinic today — use the
+dashboard's "Remove" button for that.
+
+### ⚠️ WhatsApp number MUST be exact E.164 — no spaces, no dashes
+`+14155238886` — not `+1 415-523-8886`, not `+91 9955663344`. Inbound
+tenant resolution is an **exact string match** against what Meta's webhook
+sends, so a malformed number doesn't error anywhere — it just silently
+never receives a reply, forever, with nothing in the logs to point at why.
+The dashboard's "Add clinic" form validates this now (rejects bad input);
+the CLI script currently does not, so double-check what you type there.
+
+---
+
+## 5. ⚠️ Multi-clinic model: what's actually multi-tenant vs. not
+
+Be precise about this — the two halves of "multi-clinic" behave very
+differently today:
+
+**Dashboard / data / staff access — fully multi-tenant.**
+Every clinic's patients, appointments, regimens, reception messages, and
+audit trail are isolated by `clinic_id` (enforced at the query layer and,
+on Postgres, by row-level security too). Clinic A's staff, logged in with
+Clinic A's token, cannot see or touch Clinic B's data under any
+circumstance — verified by the auth tests. Any number of clinics can exist
+in the registry and be managed independently from the dashboard.
+
+**WhatsApp send/receive — single number for the whole deployment, today.**
+`get_channel()` (`app/channels/factory.py`) builds **one** `MetaCloudChannel`
+instance from **one** `.env` value: `META_PHONE_NUMBER_ID` (+ one
+`META_ACCESS_TOKEN`). Every outbound send — every reply, every reminder,
+every staff message, for *every* clinic — goes out through that single
+WhatsApp Business number, regardless of which clinic's number the patient
+actually messaged.
+
+Concretely: `clinics.whatsapp_number` is used only to figure out *which
+clinic's data* an inbound message belongs to (tenant resolution). It is
+**not** wired to which number the reply goes out from. So if you register a
+second clinic with a real, different WhatsApp Business number (as happened
+here — see the DivyaDrishti Eye Center clinic), two things determine
+whether it actually works over WhatsApp:
+
+1. **Inbound**: only works if that number is *also* a real number
+   registered under the *same* Meta App/WABA as the one already connected,
+   and subscribed to the same webhook — otherwise Meta never calls your
+   webhook for messages sent to it at all.
+2. **Outbound**: even if inbound works, replies for that clinic's patients
+   still go out from whatever `META_PHONE_NUMBER_ID` is configured — i.e.
+   the *first* clinic's number, not that clinic's own number. To a patient,
+   this looks like their reply arrived from the wrong business/number.
+
+**Practical implication right now:** only the one clinic whose WhatsApp
+number matches the configured `META_PHONE_NUMBER_ID` has genuinely working
+two-way WhatsApp chat. Additional clinics registered in the system get full
+dashboard/data isolation (own token, own patients, own everything) but
+**not** an independently working WhatsApp number, unless the app is
+extended to hold Meta credentials *per clinic* and pick the right one at
+send time — that's a real code change, not a config toggle. Say the word
+and I'll scope and build that (it's a natural next step given you're now
+adding real second clinics).
+
+**How multiple *staff/users* interact today, concretely:**
+- One admin (holds `INTERNAL_API_TOKEN`) sees and manages every clinic from
+  one login, including adding/removing clinics and issuing their tokens.
+- Each clinic's own staff hold only their clinic's token, see only their
+  own dashboard data, and — for the one clinic wired to the real
+  `META_PHONE_NUMBER_ID` — their patients message and get replies on that
+  one shared number. There's no per-staff-member login yet (no accounts,
+  roles, or audit-by-user); everyone signed into a given token acts as that
+  same shared identity (see `entered_by`, a free-text name field, not real
+  auth).
+
+---
+
+## 6. Provider config (`.env`)
+
+Current: `CHANNEL_PROVIDER=meta`.
+
+| Var | What |
+|---|---|
+| `META_ACCESS_TOKEN` | Bearer token for the Graph API. **Temporary tokens from Meta's "API Setup" quick-start page expire roughly every 24h** — this has already caused "the bot stopped replying" twice in this project's history (Graph returns `401, code=190, "Authentication Error"` on send while `GET`s still succeed, which is confusing — always check `debug_token` on the Graph API to see the real expiry). **Fix for good: generate a permanent System-User token** (Meta Business Settings → System Users → generate a token scoped to `whatsapp_business_messaging` + `whatsapp_business_management`) instead of re-copying the temporary one. |
+| `META_PHONE_NUMBER_ID` | The specific phone number's Graph node id — **not** the WABA (WhatsApp Business Account) id. Sending to the WABA id fails with `400, "does not support this operation"`. Confirm which is which via `GET /v21.0/<WABA_ID>/phone_numbers` — the WABA's `name` typically reads something generic like "Test WhatsApp Business Account"; the actual sendable node has a `display_phone_number`. |
+| `META_VERIFY_TOKEN` | Your own arbitrary string; must match exactly what's typed into Meta's webhook config GET-verification step. |
+| `META_APP_SECRET` | Signs inbound webhooks (`X-Hub-Signature-256`); keep `VALIDATE_META_SIGNATURE=true` in anything beyond quick local debugging. |
+| `INTERNAL_API_TOKEN` | The **admin** dashboard token — see §3. |
+
+To switch back to Twilio: `CHANNEL_PROVIDER=twilio` + the `TWILIO_*` vars,
+webhook becomes `/webhook/twilio`, restart.
+
+---
+
+## 7. First-time / fresh-checkout setup
+
+```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-copy .env.example .env   # then fill in TWILIO_ACCOUNT_SID/AUTH_TOKEN, INTERNAL_API_TOKEN
-.\.venv\Scripts\alembic.exe upgrade head
+copy .env.example .env
+# fill in: CHANNEL_PROVIDER, META_* (or TWILIO_*), INTERNAL_API_TOKEN
+.\.venv\Scripts\python.exe -m alembic upgrade head
 python -m scripts.create_clinic --name "Your Clinic" --whatsapp-number "+14155238886"
+python -m scripts.set_clinic_token --whatsapp-number "+14155238886"
 python -m scripts.set_clinic_profile --whatsapp-number "+14155238886" --profile-json scripts/example_profile.json
 ```
 
-## Adding a clinic (multi-tenant)
+---
 
-```bash
-python -m scripts.create_clinic --name "<name>" --whatsapp-number "<E.164>"
-python -m scripts.set_clinic_profile --whatsapp-number "<E.164>" --profile-json <path>.json
-```
-See [scripts/example_profile.json](../scripts/example_profile.json) for the shape.
-
-## The one log to tail (Session 9)
+## 8. The one log to tail
 
 Everything — inbound messages, route decisions, sends, reminders, server
 lines — lands in **`logs/bot.log`** (plain text, rotates at ~2 MB × 5).
@@ -79,47 +260,33 @@ lines — lands in **`logs/bot.log`** (plain text, rotates at ~2 MB × 5).
 Get-Content logs\bot.log -Tail 30 -Wait
 ```
 
-A healthy exchange looks like:
-
+Healthy exchange:
 ```
-... INFO  clinic-bot: Inbound SMxxxx from +91xxxxxxxxxx
+... INFO  clinic-bot: Inbound wamid.xxx from +91xxxxxxxxxx
 ... INFO  app.handlers.router: +91xxxxxxxxxx @ Demo Clinic: main_menu -> booking_pick_slot
-... INFO  app.channels.twilio_channel: Sent interactive SMyyyy (list×7) to +91xxxxxxxxxx
+... INFO  app.channels.meta_channel: Sent interactive wamid.yyy (list×7) to +91xxxxxxxxxx
 ```
+Broken send (expired/wrong token):
+```
+... ERROR app.channels.meta_channel: Graph send failed (401, code=190) to ...: Authentication Error
+```
+Message *bodies* never appear in logs — free text the bot couldn't answer
+lands in the dashboard's Review queue instead.
 
-Message *bodies* never appear in logs — free text the bot couldn't answer is
-in the dashboard's Review queue instead.
+---
 
-## Staff dashboard (Session 9)
+## 9. Feature flags currently in effect (defaults, unset in `.env`)
 
-`http://127.0.0.1:8001/dashboard` — sign in with `INTERNAL_API_TOKEN` from
-`.env`, pick the clinic. Overview counts, patient list/detail, appointments,
-the unanswered-questions review queue, send a WhatsApp message, send a
-report file (PDF/JPG/PNG ≤ 10 MB), and add/end medicine regimens.
+| Flag | Default | Effect |
+|---|---|---|
+| `INTERACTIVE_BUTTONS` | `true` | Native WhatsApp list/button messages; `false` forces plain numbered text everywhere. |
+| `SCHEDULER_ENABLED` | `true` | The in-process reminder poller runs (every `REMINDER_POLL_SECONDS`, default 60s). |
+| `GEMINI_API_KEY` | empty | Empty = rules-only free-text intent matching. Set a key to add Gemini as a fallback classifier for text the rules miss. |
+| `ADHERENCE_CHECKINS_ENABLED` | `true` | Medicine dose reminders carry ✅ Taken / Skipped buttons and track adherence. |
 
-Notes:
-- **Report files need ngrok**: the file is served from
-  `PUBLIC_BASE_URL/media/<random-name>` for WhatsApp to fetch, so sends fail
-  with a clear error when `PUBLIC_BASE_URL` is unset/stale.
-- **24-hour window**: staff messages/files only deliver within 24 h of the
-  patient's last message (WhatsApp rule; approved templates lift it later).
-- Files land in `media/` with random names; clean the folder periodically —
-  it is gitignored and safe to empty.
+---
 
-## Tappable menus (Session 9)
+## 10. Media files
 
-Menus/slot lists/confirmations go out as native WhatsApp list & button
-messages (typing the number still always works). First interactive send
-creates a handful of reusable `clinicbot_*` templates in Twilio → Content
-Template Builder; they're found again by name after restarts. If anything
-about them misbehaves, set `INTERACTIVE_BUTTONS=false` in `.env` (restart) —
-everything falls back to the old numbered text.
-
-## Gemini free-text fallback (Session 9)
-
-Add `GEMINI_API_KEY=<key>` to `.env` (restart) and rule-missed free text
-("doctor ki timing kya hai", Devanagari, misspellings) gets classified by
-Gemini into the same fixed menu intents. Without the key the bot is exactly
-the old rules-only version. Gemini being down/slow just means the normal
-"pick an option" fallback — check `logs/bot.log` for `Gemini intent:` lines
-and failures.
+Staff-sent report files live in `media/` with random UUID names (fetched by
+WhatsApp via the public ngrok URL). Gitignored, safe to empty periodically.

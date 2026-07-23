@@ -5,8 +5,9 @@ After each medicine reminder is *sent*, we schedule a short follow-up
 whether the patient confirmed. One row per (sent dose reminder).
 
 Statuses:
-- awaiting    check-in scheduled/sent, no reply yet
-- confirmed   patient replied a confirmation → confirmed_at set
+- awaiting    check-in open, no reply yet
+- confirmed   patient tapped "Taken" / replied a confirmation → confirmed_at set
+- skipped     patient tapped "Skipped" (an explicit skip, not silence)
 - no_response window elapsed with no reply (logged, never nagged)
 
 This is deliberately low-pressure: we record silence, we don't chase it.
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
-ADHERENCE_STATUSES = ("awaiting", "confirmed", "no_response")
+ADHERENCE_STATUSES = ("awaiting", "confirmed", "no_response", "skipped")
 
 AdherenceStatus = Enum(
     *ADHERENCE_STATUSES,

@@ -37,6 +37,18 @@ class Patient(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # Stamped on every inbound WhatsApp message (see identity.ensure_patient).
+    # Drives the dashboard's "can staff message this patient right now?"
+    # indicator — WhatsApp only allows free-form replies within 24h of this.
+    last_inbound_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # First time staff marked one of their appointments "visited". NULL =
+    # they've only interacted over WhatsApp so far — such people appear in
+    # the Appointments tab but not the (default) Patients tab.
+    first_visited_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     def __repr__(self) -> str:
         return f"<Patient {self.id} clinic={self.clinic_id}>"

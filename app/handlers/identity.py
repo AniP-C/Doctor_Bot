@@ -24,6 +24,7 @@ from app.channels.base import InboundMessage
 from app.handlers.source_token import SourceToken
 from app.models import Patient
 from app.repositories import audit, consents, patients
+from app.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,9 @@ def ensure_patient(
     token: SourceToken,
 ) -> tuple[Patient, bool]:
     """Load the patient for (clinic, sender), creating on first contact.
+    Every call (new or returning) stamps last_inbound_at — this is what powers
+    the dashboard's WhatsApp 24h reply-window indicator, so staff can see
+    up front whether a send will actually go through.
 
     Returns (patient, is_new).
     """
@@ -44,6 +48,7 @@ def ensure_patient(
     )
     if patient is not None:
         logger.info("Returning patient %s at clinic %s", patient.id, clinic_id)
+        patients.touch_last_inbound(session, patient, when=utcnow())
         return patient, False
 
     patient = patients.create_patient(
@@ -53,6 +58,7 @@ def ensure_patient(
         source=token.source,
         campaign=token.campaign,
     )
+    patients.touch_last_inbound(session, patient, when=utcnow())
     audit.log_event(
         session,
         clinic_id=clinic_id,

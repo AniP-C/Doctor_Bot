@@ -28,26 +28,8 @@ def create_checkin(
     return checkin
 
 
-def get_checkin(
-    session: Session, *, clinic_id: uuid.UUID, checkin_id: uuid.UUID
-) -> AdherenceCheckin | None:
-    return session.execute(
-        select(AdherenceCheckin).where(
-            AdherenceCheckin.clinic_id == clinic_id,
-            AdherenceCheckin.id == checkin_id,
-        )
-    ).scalar_one_or_none()
-
-
-def set_checkin_reminder(
-    session: Session, checkin: AdherenceCheckin, *, reminder_id: uuid.UUID
-) -> None:
-    checkin.checkin_reminder_id = reminder_id
-    session.flush()
-
-
 def mark_sent(session: Session, checkin: AdherenceCheckin, *, when: datetime) -> None:
-    """The check-in message went out — the reply window starts now."""
+    """Stamp when the reply window opened (dose delivery time)."""
     if checkin.sent_at is None:
         checkin.sent_at = when
     session.flush()
@@ -79,10 +61,37 @@ def latest_awaiting_for_patient(
     ).scalar_one_or_none()
 
 
+def get_awaiting_by_dose_reminder(
+    session: Session, *, clinic_id: uuid.UUID, dose_reminder_id: uuid.UUID
+) -> AdherenceCheckin | None:
+    """The still-open check-in for a specific dose reminder — what a tapped
+    'Taken'/'Skipped' button on that dose resolves (the button id carries the
+    dose reminder id)."""
+    return session.execute(
+        select(AdherenceCheckin).where(
+            AdherenceCheckin.clinic_id == clinic_id,
+            AdherenceCheckin.dose_reminder_id == dose_reminder_id,
+            AdherenceCheckin.status == "awaiting",
+        )
+        .order_by(AdherenceCheckin.created_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+
 def mark_confirmed(
     session: Session, checkin: AdherenceCheckin, *, when: datetime
 ) -> None:
     checkin.status = "confirmed"
+    checkin.confirmed_at = when
+    session.flush()
+
+
+def mark_skipped(
+    session: Session, checkin: AdherenceCheckin, *, when: datetime
+) -> None:
+    """Patient tapped 'Skipped' — an explicit skip, recorded distinctly from
+    passive no_response silence."""
+    checkin.status = "skipped"
     checkin.confirmed_at = when
     session.flush()
 
@@ -112,7 +121,8 @@ def expire_stale(
 def summary_for_patient(
     session: Session, *, clinic_id: uuid.UUID, patient_id: uuid.UUID
 ) -> dict[str, int]:
-    """{'confirmed': n, 'awaiting': n, 'no_response': n} for the patient view."""
+    """{'confirmed': n, 'awaiting': n, 'no_response': n, 'skipped': n} for the
+    patient view."""
     rows = session.execute(
         select(AdherenceCheckin.status, func.count())
         .where(
@@ -121,7 +131,7 @@ def summary_for_patient(
         )
         .group_by(AdherenceCheckin.status)
     ).all()
-    summary = {"confirmed": 0, "awaiting": 0, "no_response": 0}
+    summary = {"confirmed": 0, "awaiting": 0, "no_response": 0, "skipped": 0}
     for status, count in rows:
         summary[status] = count
     return summary

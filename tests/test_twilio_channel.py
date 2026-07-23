@@ -2,14 +2,26 @@
 
 We test parsing (no network) because that's the seam we'll swap when moving to
 Meta. Constructing TwilioChannel doesn't hit the network; sending would, so we
-don't test send() here.
+don't test send() here — except the template guard below, which raises before
+any network call.
 """
-from app.channels.base import InboundMessage
+import pytest
+
+from app.channels.base import ChannelSendError, InboundMessage, OutboundMessage
 from app.channels.twilio_channel import TwilioChannel, _add_prefix, _strip_prefix
 
 
 def _channel() -> TwilioChannel:
     return TwilioChannel("AC_test", "token_test", "whatsapp:+14155238886")
+
+
+def test_send_template_fails_loud_not_silently_wrong():
+    """No Twilio Content API template support yet — a template send must
+    raise, never silently fall through to a free-form send that would
+    deliver the wrong (or no) content to a closed-window patient."""
+    ch = _channel()
+    with pytest.raises(ChannelSendError):
+        ch.send(OutboundMessage(to="+919812345678", text="", template_name="portal_report_alert"))
 
 
 def test_strip_and_add_prefix():
