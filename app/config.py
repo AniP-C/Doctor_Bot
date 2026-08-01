@@ -54,6 +54,14 @@ class Settings(BaseSettings):
     # Abandoned conversations expire after this long.
     conversation_ttl_hours: int = 48
 
+    # --- Inbound delivery guard (app/inbound_guard.py) ---
+    # Ignore an inbound message this many minutes after the patient SENT it.
+    # Meta queues webhooks it can't deliver (server down, stale tunnel URL) and
+    # replays the backlog on reconnect — without this the bot answers a pile of
+    # long-abandoned messages at once, which reads as unprompted messaging.
+    # 0 disables the check (process everything, however old).
+    inbound_max_age_minutes: int = 10
+
     # --- Reminder engine (Session 7) ---
     # ADR: APScheduler in-process, not Celery+Redis — single-worker POC on a
     # machine without Redis/Docker. Upgrade trigger: multiple workers/many

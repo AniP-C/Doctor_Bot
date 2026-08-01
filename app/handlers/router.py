@@ -24,7 +24,13 @@ import logging
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.channels.base import InboundMessage, MessagingChannel, OutboundMessage
+from app.channels.base import (
+    ChannelSendError,
+    InboundMessage,
+    MessagingChannel,
+    OutboundMessage,
+)
+from app.channels.factory import get_channel_for_clinic
 from app.conversation import ConversationState, ConversationStore, get_conversation_store
 from app.db import get_session_factory, tenant_session
 from app.handlers import booking, clinic_info, medicines, menu
@@ -173,12 +179,35 @@ def handle_message(
         next_state.state,
     )
     store.set(clinic.id, msg.sender, next_state)
-    channel.send(
-        OutboundMessage(
-            to=msg.sender, text=reply.text, options=reply.options,
-            media_urls=reply.media_urls,
+    # Reply from the clinic's OWN WhatsApp number when it has per-clinic Meta
+    # credentials; otherwise use the channel we were handed (unchanged default).
+    send_channel = get_channel_for_clinic(clinic, fallback=channel)
+    try:
+        send_channel.send(
+            OutboundMessage(
+                to=msg.sender, text=reply.text, options=reply.options,
+                media_urls=reply.media_urls,
+            )
         )
-    )
+    except ChannelSendError as exc:
+        # A rejected reply is an EXPECTED operational condition, not a crash:
+        # a brand-new tenant's WhatsApp number is often still in Meta
+        # development mode (only whitelisted recipients allowed, code 131030),
+        # or the 24h customer-service window has closed (needs_template). Log a
+        # single clean, diagnosable line — never a stack trace — so the operator
+        # can tell a Meta-side policy/config refusal from a real code bug. The
+        # webhook still returns 200 so Meta doesn't retry a send that will fail
+        # the same way.
+        if exc.needs_template:
+            reason = "outside_24h_window_needs_template"
+        elif exc.code == 131030:
+            reason = "recipient_not_in_allowed_list (number still in Meta dev mode)"
+        else:
+            reason = str(exc)[:200]
+        logger.warning(
+            "Reply to %s @ %s not delivered (code=%s): %s",
+            msg.sender, clinic.name, exc.code, reason,
+        )
 
 
 def _route(

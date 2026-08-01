@@ -40,7 +40,7 @@ def parse_profile_data(raw: Any) -> dict[str, Any]:
     problems: list[str] = []
     if not isinstance(raw, dict):
         raise ValueError("profile JSON must be an object")
-    unknown = set(raw) - {"address", "timings", "services"}
+    unknown = set(raw) - {"address", "timings", "services", "maps_url"}
     if unknown:
         problems.append(f"unknown keys: {sorted(unknown)}")
 
@@ -51,6 +51,12 @@ def parse_profile_data(raw: Any) -> dict[str, Any]:
             problems.append("address must be a non-empty string")
         else:
             result["address"] = raw["address"].strip()
+
+    if "maps_url" in raw:
+        if not isinstance(raw["maps_url"], str) or not raw["maps_url"].strip():
+            problems.append("maps_url must be a non-empty string")
+        else:
+            result["maps_url"] = raw["maps_url"].strip()
 
     if "timings" in raw:
         timings = raw["timings"]

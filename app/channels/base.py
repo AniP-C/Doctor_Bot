@@ -6,6 +6,7 @@ imports Twilio or Meta types directly. Swapping providers = swap the adapter.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 
 
 class ChannelSendError(RuntimeError):
@@ -66,6 +67,12 @@ class InboundMessage:
     # Id of the tapped button/list row when the message is an interactive
     # reply (Session 9). None for ordinary typed messages.
     interactive_id: str | None = None
+    # When the PATIENT sent this (UTC), per the provider — not when we received
+    # it. The two diverge when a provider replays a backlog after our endpoint
+    # was unreachable, which is exactly what the staleness guard in
+    # app/inbound_guard.py uses this for. None when the provider doesn't say
+    # (Twilio's form POST carries no send time) — then it's never "stale".
+    sent_at: datetime | None = None
     raw: dict = field(default_factory=dict)       # original payload, kept for debugging
 
 

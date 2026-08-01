@@ -17,10 +17,17 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.channels.factory import get_channel
-from app.channels.meta_channel import MetaCloudChannel
+from app.channels.meta_channel import (
+    MetaCloudChannel,
+    hub_signature_valid,
+    recipient_number_from_payload,
+)
 from app.config import settings
+from app.db import get_session_factory
 from app.handlers.router import handle_message
+from app.inbound_guard import should_process
 from app.log_setup import setup_logging
+from app.repositories import clinics
 
 setup_logging()
 logger = logging.getLogger("clinic-bot")
@@ -100,6 +107,9 @@ async def twilio_webhook(request: Request) -> Response:
             raise HTTPException(status_code=403, detail="Invalid signature")
 
     inbound = channel.parse_inbound(params)
+    # Twilio carries no send time, so only the duplicate check can bite here.
+    if not should_process(inbound):
+        return Response(content="<Response></Response>", media_type="application/xml")
     # Ids only — no message body. Bodies can carry health-adjacent content
     # and un-stripped [ref:…] tokens; they don't belong in display logs.
     logger.info("Inbound %s from %s", inbound.message_id, inbound.sender)
@@ -130,18 +140,45 @@ def _meta_channel() -> MetaCloudChannel:
 @app.get("/webhook/meta")
 async def meta_verify(request: Request) -> Response:
     """Meta webhook subscription handshake: echo hub.challenge iff the
-    verify_token matches the one we configured in the App dashboard."""
-    channel = _meta_channel()
+    verify_token matches. Accepts the global token OR any clinic's own verify
+    token, so a clinic on its own Meta app can complete its own handshake."""
+    _meta_channel()  # guard: only when CHANNEL_PROVIDER=meta
     params = request.query_params
-    challenge = channel.verify_challenge(
-        params.get("hub.mode", ""),
-        params.get("hub.verify_token", ""),
-        params.get("hub.challenge", ""),
-    )
-    if challenge is None:
-        logger.warning("Rejected Meta webhook verification: bad mode/token")
-        raise HTTPException(status_code=403, detail="Verification failed")
-    return PlainTextResponse(challenge)
+    mode = params.get("hub.mode", "")
+    token = params.get("hub.verify_token", "")
+    challenge = params.get("hub.challenge", "")
+    if mode == "subscribe" and token:
+        if token == settings.meta_verify_token:
+            return PlainTextResponse(challenge)
+        with get_session_factory()() as session:
+            if clinics.get_clinic_by_verify_token(session, token) is not None:
+                return PlainTextResponse(challenge)
+    logger.warning("Rejected Meta webhook verification: bad mode/token")
+    raise HTTPException(status_code=403, detail="Verification failed")
+
+
+def _verify_inbound_signature(raw: bytes, signature: str, payload: dict) -> bool:
+    """Verify the inbound webhook signature against the RIGHT app secret.
+
+    Meta signs each app's webhooks with that app's App Secret. We resolve which
+    clinic the message was sent to (from the payload's recipient number): if that
+    clinic is on its OWN Meta app, we verify against THAT clinic's secret only
+    (a number on its own app must be signed by its own app — the global secret
+    is not accepted for it); otherwise we verify against the global secret. No
+    secret configured at all → cannot verify; allow through but warn (mirrors the
+    old behavior)."""
+    number = recipient_number_from_payload(payload)
+    clinic_secret = None
+    if number:
+        with get_session_factory()() as session:
+            clinic = clinics.get_clinic_by_whatsapp_number(session, number)
+        if clinic is not None:
+            clinic_secret = clinic.meta_app_secret
+    secret = clinic_secret or settings.meta_app_secret
+    if not secret:
+        logger.warning("No app secret configured — skipping webhook signature check")
+        return True
+    return hub_signature_valid(raw, signature, secret)
 
 
 @app.post("/webhook/meta")
@@ -150,19 +187,26 @@ async def meta_webhook(request: Request) -> dict:
 
     # Signature is HMAC over the EXACT raw bytes — read the body before parsing.
     raw = await request.body()
-    if settings.validate_meta_signature:
-        signature = request.headers.get("X-Hub-Signature-256", "")
-        if not channel.verify_payload_signature(raw, signature):
-            logger.warning("Rejected Meta webhook: invalid signature")
-            raise HTTPException(status_code=403, detail="Invalid signature")
-
     try:
         payload = json.loads(raw or b"{}")
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Malformed JSON")
 
+    # Parse-then-verify: we read the (untrusted) payload only to learn WHICH
+    # clinic's app secret to check the signature against; nothing is acted on
+    # until the signature passes.
+    if settings.validate_meta_signature:
+        signature = request.headers.get("X-Hub-Signature-256", "")
+        if not _verify_inbound_signature(raw, signature, payload):
+            logger.warning("Rejected Meta webhook: invalid signature")
+            raise HTTPException(status_code=403, detail="Invalid signature")
+
     # One POST may batch several messages, or be a status-only receipt (skipped).
     for inbound in channel.messages_from_webhook(payload):
+        # Drop replayed backlog and duplicate deliveries BEFORE any work — see
+        # app/inbound_guard.py for why Meta sends both.
+        if not should_process(inbound):
+            continue
         logger.info("Inbound %s from %s", inbound.message_id, inbound.sender)
         try:
             handle_message(channel, inbound)

@@ -17,6 +17,7 @@ def upsert_profile(
     timings: dict[str, Any] | None = None,
     services: list[Any] | None = None,
     google_review_url: str | None = None,
+    maps_url: str | None = None,
 ) -> ClinicProfile:
     """Create or partially update the clinic's profile. Only the fields
     passed (non-None) change — this doubles as the POC admin edit path."""
@@ -32,6 +33,8 @@ def upsert_profile(
         profile.services = services
     if google_review_url is not None:
         profile.google_review_url = google_review_url
+    if maps_url is not None:
+        profile.maps_url = maps_url
     session.flush()
     return profile
 
@@ -44,6 +47,7 @@ def save_profile(
     timings: dict[str, Any] | None,
     services: list[Any] | None,
     google_review_url: str | None,
+    maps_url: str | None,
 ) -> ClinicProfile:
     """Full-form save from the dashboard knowledge-base editor: EVERY field is
     set to exactly what was submitted, so clearing a field in the form clears
@@ -57,6 +61,7 @@ def save_profile(
     profile.timings = timings
     profile.services = services
     profile.google_review_url = google_review_url
+    profile.maps_url = maps_url
     session.flush()
     return profile
 

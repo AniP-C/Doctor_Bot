@@ -39,7 +39,8 @@ def _get(client):
 
 def test_get_empty_profile(client, clinic):
     assert _get(client) == {
-        "address": None, "timings": None, "services": None, "google_review_url": None,
+        "address": None, "maps_url": None, "timings": None, "services": None,
+        "google_review_url": None,
     }
 
 

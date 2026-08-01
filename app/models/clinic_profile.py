@@ -33,6 +33,9 @@ class ClinicProfile(Base):
         Uuid, ForeignKey("clinics.id"), primary_key=True
     )
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Google Maps link for the clinic — shown with the address when a patient
+    # asks for directions/location. Operator-entered, sent verbatim.
+    maps_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     timings: Mapped[dict[str, Any] | None] = mapped_column(JSONPayload, nullable=True)
     services: Mapped[list[Any] | None] = mapped_column(JSONPayload, nullable=True)
     # The clinic's Google review link — sent on a positive tap in the

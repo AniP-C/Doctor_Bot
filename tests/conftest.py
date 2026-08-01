@@ -23,6 +23,21 @@ PATIENT_PHONE = "+919812345678"
 
 
 @pytest.fixture(autouse=True)
+def fresh_inbound_guard():
+    """Clear the inbound dedup window between tests.
+
+    It's process-global (app/inbound_guard.py), and the webhook tests reuse
+    fixed message ids like "wamid.IN1" — without this, the second test to use
+    an id would have its message silently dropped as a duplicate.
+    """
+    from app.inbound_guard import reset_seen
+
+    reset_seen()
+    yield
+    reset_seen()
+
+
+@pytest.fixture(autouse=True)
 def rules_only_intent(monkeypatch):
     """Unit tests never talk to Gemini: force the rules-only classifier even
     when the developer's .env carries a real GEMINI_API_KEY."""

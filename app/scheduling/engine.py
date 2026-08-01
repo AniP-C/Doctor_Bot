@@ -20,7 +20,7 @@ Design points:
 import logging
 
 from app.channels.base import ChannelSendError, MessagingChannel, OutboundMessage
-from app.channels.factory import get_channel
+from app.channels.factory import get_channel_for_clinic
 from app.config import settings
 from app.db import get_session_factory, tenant_session
 from app.repositories import adherence, audit, clinics, consents, patients, reminders, review_requests
@@ -32,19 +32,27 @@ logger = logging.getLogger(__name__)
 
 
 def send_due_reminders(*, session_factory=None, channel: MessagingChannel | None = None, now=None) -> int:
-    """Send everything due. Returns how many were actually sent."""
+    """Send everything due. Returns how many were actually sent.
+
+    `channel`, when passed, is used for every clinic (tests inject a fake here).
+    When omitted, each clinic's reminders go out through ITS OWN channel — its
+    per-clinic WhatsApp number if configured, else the shared default.
+    """
     factory = session_factory or get_session_factory()
-    channel = channel or get_channel()
+    override_channel = channel  # explicit caller/test channel, or None
     now = now or utcnow()
 
     with factory() as session:
         # active_only: a deactivated ("removed") clinic never sends reminders.
-        clinic_ids = [
-            clinic.id for clinic in clinics.list_clinics(session, active_only=True)
+        # Load full clinic rows (not just ids) so we can resolve per-clinic creds.
+        clinic_list = [
+            (clinic.id, clinic)
+            for clinic in clinics.list_clinics(session, active_only=True)
         ]
 
     total_sent = 0
-    for clinic_id in clinic_ids:
+    for clinic_id, clinic in clinic_list:
+        clinic_channel = get_channel_for_clinic(clinic, fallback=override_channel)
         with tenant_session(clinic_id, session_factory=factory) as session:
             # Log-and-forget: mark check-ins nobody answered in time (Session 9).
             adherence.expire_stale(
@@ -54,7 +62,7 @@ def send_due_reminders(*, session_factory=None, channel: MessagingChannel | None
                 window_hours=settings.adherence_response_window_hours,
             )
             for reminder in reminders.due_pending(session, clinic_id=clinic_id, now=now):
-                total_sent += _process_one(session, channel, clinic_id, reminder, now)
+                total_sent += _process_one(session, clinic_channel, clinic_id, reminder, now)
                 session.commit()  # per-reminder: a crash never re-sends the batch
     return total_sent
 

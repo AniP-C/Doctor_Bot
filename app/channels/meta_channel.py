@@ -39,6 +39,7 @@ import hashlib
 import hmac
 import json
 import logging
+from datetime import datetime, timezone
 
 import httpx
 
@@ -77,6 +78,20 @@ _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 
 def _strip_plus(addr: str) -> str:
     return addr[1:] if addr.startswith("+") else addr
+
+
+def _sent_at(timestamp) -> datetime | None:
+    """Meta's per-message `timestamp` (epoch SECONDS, delivered as a string) as
+    an aware UTC datetime. This is when the PATIENT hit send — it can be far
+    behind delivery time when Meta replays a queued backlog. Anything
+    unparseable → None (treated as "no send time known", never as stale)."""
+    if timestamp is None:
+        return None
+    try:
+        return datetime.fromtimestamp(int(timestamp), tz=timezone.utc)
+    except (TypeError, ValueError):
+        logger.warning("Unparseable Meta message timestamp %r — ignoring", timestamp)
+        return None
 
 
 def _to_e164(addr: str) -> str:
@@ -229,6 +244,7 @@ class MetaCloudChannel(MessagingChannel):
             recipient=_to_e164(metadata.get("display_phone_number", "")),
             media_urls=media_urls,
             interactive_id=interactive_id,
+            sent_at=_sent_at(message.get("timestamp")),
             raw=payload,
         )
 
@@ -245,7 +261,16 @@ class MetaCloudChannel(MessagingChannel):
         if message.options and self._interactive:
             try:
                 return self._send_interactive(message)
+            except ChannelSendError:
+                # The Graph API rejected the send itself (bad recipient, closed
+                # 24h window, number still in dev mode, …). A plain-text retry to
+                # the same recipient fails identically, so don't double the API
+                # calls and error logs — let the caller handle it once.
+                raise
             except Exception:
+                # A LOCAL, interactive-specific failure (e.g. options fit no
+                # WhatsApp shape): plain numbered text is the correct fallback so
+                # typed digits still work and the patient never sees an error.
                 logger.warning(
                     "Interactive send to %s failed — falling back to plain text",
                     message.to,
@@ -389,9 +414,31 @@ class MetaCloudChannel(MessagingChannel):
         if not self._app_secret:
             logger.warning("META_APP_SECRET unset — skipping webhook signature check")
             return True
-        if not signature_header.startswith("sha256="):
-            return False
-        expected = hmac.new(
-            self._app_secret.encode(), raw_body, hashlib.sha256
-        ).hexdigest()
-        return hmac.compare_digest(expected, signature_header.split("=", 1)[1])
+        return hub_signature_valid(raw_body, signature_header, self._app_secret)
+
+
+def hub_signature_valid(raw_body: bytes, signature_header: str, app_secret: str) -> bool:
+    """True iff X-Hub-Signature-256 matches HMAC-SHA256(app_secret, raw_body).
+
+    Standalone so the webhook can verify against a PER-CLINIC app secret (a
+    clinic on its own Meta app) — Meta signs each app's webhooks with that
+    app's secret. Empty secret → False (the caller decides any fallback)."""
+    if not app_secret:
+        return False
+    if not signature_header.startswith("sha256="):
+        return False
+    expected = hmac.new(app_secret.encode(), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature_header.split("=", 1)[1])
+
+
+def recipient_number_from_payload(payload: dict) -> str | None:
+    """The clinic-side WhatsApp number a webhook was delivered to (E.164),
+    read from the first message's metadata — used to pick which clinic's app
+    secret / verify token applies before we trust the body."""
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            metadata = change.get("value", {}).get("metadata", {})
+            number = metadata.get("display_phone_number")
+            if number:
+                return _to_e164(number)
+    return None

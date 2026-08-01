@@ -69,6 +69,16 @@ def get_clinic_by_dashboard_token(session: Session, token: str) -> Clinic | None
     ).scalar_one_or_none()
 
 
+def get_clinic_by_verify_token(session: Session, token: str) -> Clinic | None:
+    """Resolve a per-clinic Meta webhook verify token (GET handshake) to its
+    clinic. Empty tokens never match."""
+    if not token:
+        return None
+    return session.execute(
+        select(Clinic).where(Clinic.meta_verify_token == token).limit(1)
+    ).scalars().first()
+
+
 def has_any_dashboard_token(session: Session) -> bool:
     """True if at least one clinic has a per-clinic dashboard token. Lets the
     internal API stay 'configured' (401 on a bad token) even when the shared
@@ -86,6 +96,32 @@ def set_dashboard_token(session: Session, clinic: Clinic, token: str) -> Clinic:
     """Operator action (scripts/set_clinic_token.py): assign/rotate a clinic's
     dashboard token."""
     clinic.dashboard_token = token
+    session.flush()
+    return clinic
+
+
+def set_whatsapp_config(
+    session: Session,
+    clinic: Clinic,
+    *,
+    meta_phone_number_id: str | None = None,
+    meta_access_token: str | None = None,
+    meta_app_secret: str | None = None,
+    meta_verify_token: str | None = None,
+) -> Clinic:
+    """Set this clinic's own Meta WhatsApp credentials. Empty string clears a
+    field (fall back to the shared default); None leaves it unchanged (so a
+    secret can be kept while editing another field). phone_number_id + token
+    control sending; app_secret + verify_token let the clinic live under its
+    OWN Meta app (per-clinic inbound webhook verification)."""
+    if meta_phone_number_id is not None:
+        clinic.meta_phone_number_id = meta_phone_number_id.strip() or None
+    if meta_access_token is not None:
+        clinic.meta_access_token = meta_access_token.strip() or None
+    if meta_app_secret is not None:
+        clinic.meta_app_secret = meta_app_secret.strip() or None
+    if meta_verify_token is not None:
+        clinic.meta_verify_token = meta_verify_token.strip() or None
     session.flush()
     return clinic
 

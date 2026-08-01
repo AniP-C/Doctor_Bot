@@ -10,7 +10,7 @@ docs/architecture.md.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, String, Uuid, func
+from sqlalchemy import Boolean, DateTime, String, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -29,6 +29,20 @@ class Clinic(Base):
     dashboard_token: Mapped[str | None] = mapped_column(
         String(64), nullable=True, unique=True
     )
+    # Per-clinic Meta WhatsApp Cloud API credentials. When set, this clinic
+    # sends from its OWN WhatsApp number (its phone_number_id, optionally its
+    # own access token); when NULL it falls back to the shared number in .env
+    # (settings.meta_*), so existing single-number setups are unchanged. The
+    # token is a secret — never returned by the API. App secret + verify token
+    # stay global (one Meta app / one webhook is the supported model).
+    meta_phone_number_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    meta_access_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # For a clinic whose number is under its OWN Meta app: the app's App Secret
+    # (verifies that clinic's inbound webhook signatures) and, optionally, its
+    # own GET-handshake verify token. NULL → fall back to the global .env values
+    # (same Meta app for everyone). Both are secrets — never returned by the API.
+    meta_app_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    meta_verify_token: Mapped[str | None] = mapped_column(String(128), nullable=True)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="Asia/Kolkata")
     # "Removing" a clinic is a soft delete: inbound webhook resolution and the
     # reminder engine both skip inactive clinics (identical to an unregistered

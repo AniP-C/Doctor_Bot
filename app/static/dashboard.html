@@ -749,9 +749,11 @@ async function clinicInfo(){
         patients <b>exactly as you type it</b> (the bot never rewrites it). Fill in
         what you like and press Save. Leave a field blank to remove it.</div>
 
-    <div class="panel"><h3>Timings &amp; address <span class="hint">answers the “Timings &amp; address” menu option</span></h3>
+    <div class="panel"><h3>Timings &amp; address <span class="hint">answers the “Timings &amp; address” / directions menu option</span></h3>
       <div class="field"><label>Address</label>
-        <textarea id="kb-address" rows="2" placeholder="e.g. 12 MG Road, Indore 452001">${esc(d.address||"")}</textarea></div>
+        <textarea id="kb-address" rows="2" placeholder="e.g. Plot 27, behind City School, Indore 452001">${esc(d.address||"")}</textarea></div>
+      <div class="field"><label>Google Maps link <span class="muted">(sent as tappable directions)</span></label>
+        <input id="kb-maps" placeholder="https://maps.app.goo.gl/…" value="${esc(d.maps_url||"")}"></div>
       <label style="display:block;font-size:12px;color:var(--ink-2);margin:8px 0 4px">Opening hours <span class="muted">(24h; comma-separate split shifts; leave blank for a closed day)</span></label>
       ${KB_DAYS.map(([key,label])=>`
         <div class="row" style="gap:10px;margin-bottom:6px">
@@ -791,6 +793,7 @@ async function clinicInfo(){
     const body = {
       clinic_whatsapp_number: S.clinic.whatsapp_number,
       address: $("#kb-address").value.trim() || null,
+      maps_url: $("#kb-maps").value.trim() || null,
       google_review_url: $("#kb-review").value.trim() || null,
       timings: Object.keys(timings).length ? timings : null,
       services: parseServices($("#kb-services").value).length ? parseServices($("#kb-services").value) : null,
@@ -839,7 +842,7 @@ function tokenRevealHtml(name, token){
 
 async function clinicsView(){
   const m = $("#main");
-  m.innerHTML = pageHeader("Clinics", "Add, remove, and issue dashboard tokens (admin only)")
+  m.innerHTML = pageHeader("Clinics", "Add, remove, and configure clinics (admin only)")
     + `<div class="panel"><div class="row">
          <button class="btn ghost small" id="cl-add-toggle" type="button">+ Add clinic</button>
        </div>
@@ -850,12 +853,37 @@ async function clinicsView(){
            <div class="field" style="margin:0"><label>WhatsApp number (E.164)</label>
              <input id="cl-new-number" placeholder="+14155238886"></div>
          </div>
-         <div class="grid2" style="margin-top:8px">
-           <div class="field" style="margin:0"><label>Timezone</label>
-             <input id="cl-new-tz" value="Asia/Kolkata"></div>
-           <div class="field" style="margin:0"><label>&nbsp;</label>
-             <button class="btn" id="cl-new-save" style="margin-top:0">Add clinic</button></div>
+         <div class="field" style="margin:8px 0 0"><label>Timezone</label>
+           <input id="cl-new-tz" value="Asia/Kolkata" style="max-width:260px"></div>
+
+         <h4 style="margin:16px 0 4px;font-size:13px">Own WhatsApp number <span class="hint">optional — leave blank to use the shared default number</span></h4>
+         <div class="grid2">
+           <div class="field" style="margin:0"><label>Meta phone number ID</label>
+             <input id="cl-new-pnid" placeholder="e.g. 1290667534120769"></div>
+           <div class="field" style="margin:0"><label>Meta access token</label>
+             <input id="cl-new-token" type="password" placeholder="paste the clinic's own token"></div>
          </div>
+         <div class="grid2" style="margin-top:8px">
+           <div class="field" style="margin:0"><label>Meta App Secret <span class="muted">(only if on its own Meta app)</span></label>
+             <input id="cl-new-secret" type="password" placeholder="the clinic's Meta app secret"></div>
+           <div class="field" style="margin:0"><label>Webhook verify token <span class="muted">(optional)</span></label>
+             <input id="cl-new-verify" placeholder="blank = reuse the shared verify token"></div>
+         </div>
+         <div class="note">Fill the top two if this clinic has its OWN WhatsApp
+           number (its own phone number ID) — replies/reminders then go out from
+           it. Add the <b>App Secret</b> (+ optional verify token) only if that
+           number lives under its OWN Meta app (a separate developer account),
+           so its inbound messages verify. Leave everything blank and the clinic
+           shares the default number.</div>
+
+         <h4 style="margin:16px 0 4px;font-size:13px">Location <span class="hint">optional — shown to patients who ask for directions</span></h4>
+         <div class="field" style="margin:0"><label>Address</label>
+           <input id="cl-new-address" placeholder="e.g. Plot 27, behind City School, Indore"></div>
+         <div class="field" style="margin:8px 0 0"><label>Google Maps link</label>
+           <input id="cl-new-maps" placeholder="https://maps.app.goo.gl/…"></div>
+
+         <div class="row" style="margin-top:12px">
+           <button class="btn" id="cl-new-save">Add clinic</button></div>
          <div class="note">A dashboard token is generated automatically — you'll
            see it once right after creating the clinic. Give it to that clinic's
            staff so their dashboard is scoped to only their own data.</div>
@@ -875,7 +903,14 @@ async function clinicsView(){
     if(!number) return toast("Enter the WhatsApp number", true);
     await action(ev.target, async () => {
       const result = await api("/clinics", {method:"POST", json:{
-        name, whatsapp_number:number, timezone:$("#cl-new-tz").value.trim()||"Asia/Kolkata"}});
+        name, whatsapp_number:number, timezone:$("#cl-new-tz").value.trim()||"Asia/Kolkata",
+        meta_phone_number_id: $("#cl-new-pnid").value.trim() || null,
+        meta_access_token: $("#cl-new-token").value.trim() || null,
+        meta_app_secret: $("#cl-new-secret").value.trim() || null,
+        meta_verify_token: $("#cl-new-verify").value.trim() || null,
+        address: $("#cl-new-address").value.trim() || null,
+        maps_url: $("#cl-new-maps").value.trim() || null,
+      }});
       _justIssuedToken = {name: result.clinic.name, token: result.dashboard_token};
       await refreshSidebarClinics();
     }, "Clinic added", () => clinicsView(), "Adding…");
@@ -895,22 +930,60 @@ async function clinicsView(){
   try{ rows = await api("/clinics"); }
   catch(e){ $("#cl-list").innerHTML = errBox(e); return; }
   $("#cl-list").innerHTML = rows.length ? `<table>
-    <tr><th>Clinic</th><th>Timezone</th><th>Status</th><th>Token</th><th></th></tr>
-    ${rows.map(c=>`<tr>
-      <td><strong>${esc(c.name)}</strong><br><span class="muted">${esc(c.whatsapp_number)}</span></td>
-      <td>${esc(c.timezone)}</td>
+    <tr><th>Clinic</th><th>Status</th><th>Token</th><th>WhatsApp</th><th></th></tr>
+    ${rows.map((c,i)=>`<tr>
+      <td><strong>${esc(c.name)}</strong><br><span class="muted">${esc(c.whatsapp_number)} · ${esc(c.timezone)}</span></td>
       <td><span class="chip ${c.is_active?"yes":"no"}">${c.is_active?"active":"inactive"}</span></td>
       <td>${c.has_token ? `<span class="chip yes">set</span>` : `<span class="chip no">none</span>`}</td>
+      <td>${c.has_whatsapp_config
+        ? `<span class="chip yes" title="Sends from its own number">own #</span>`
+        : `<span class="chip" style="background:#eceff2;color:var(--ink-2)">shared</span>`}</td>
       <td class="row" style="gap:6px">
+        <button class="btn ghost small" data-wa="${i}">WhatsApp…</button>
         <button class="btn ghost small" data-rotate="${esc(c.id)}" data-name="${esc(c.name)}">Rotate token</button>
         ${c.is_active
           ? `<button class="btn ghost small" data-deactivate="${esc(c.id)}">Remove</button>`
           : `<button class="btn small" data-reactivate="${esc(c.id)}">Restore</button>`}
       </td>
-    </tr>`).join("")}
+    </tr>
+    <tr id="cl-wa-${i}" style="display:none"><td colspan="5">
+      <div class="grid2">
+        <div class="field" style="margin:0"><label>Meta phone number ID</label>
+          <input id="cl-wa-pnid-${i}" value="${esc(c.meta_phone_number_id||"")}" placeholder="blank = shared default"></div>
+        <div class="field" style="margin:0"><label>Meta access token <span class="muted">(blank = keep current)</span></label>
+          <input id="cl-wa-token-${i}" type="password" placeholder="${c.has_whatsapp_config?"•••••• (unchanged)":"paste token"}"></div>
+      </div>
+      <div class="grid2" style="margin-top:8px">
+        <div class="field" style="margin:0"><label>Meta App Secret <span class="muted">(own Meta app; blank = keep)</span></label>
+          <input id="cl-wa-secret-${i}" type="password" placeholder="${c.has_app_secret?"•••••• (unchanged)":"blank = shared app"}"></div>
+        <div class="field" style="margin:0"><label>Webhook verify token <span class="muted">(blank = keep)</span></label>
+          <input id="cl-wa-verify-${i}" placeholder="${c.has_verify_token?"•••••• (unchanged)":"blank = shared verify token"}"></div>
+      </div>
+      <div class="row" style="margin-top:8px;gap:8px">
+        <button class="btn small" data-wa-save="${esc(c.id)}" data-i="${i}">Save WhatsApp config</button>
+        <span class="muted">Clear the phone number ID (and app secret) and save to revert this clinic to the shared number.</span>
+      </div>
+    </td></tr>`).join("")}
     </table>` : `<p class="empty">No clinics yet.</p>`;
 
   const box = $("#cl-list");
+  $$("button[data-wa]", box).forEach(b=>b.onclick=()=>{
+    const row = $("#cl-wa-"+b.dataset.wa);
+    row.style.display = row.style.display==="none" ? "table-row" : "none";
+  });
+  $$("button[data-wa-save]", box).forEach(b=>b.onclick=async ()=>{
+    const i = b.dataset.i;
+    const body = {meta_phone_number_id: $("#cl-wa-pnid-"+i).value.trim()}; // "" clears
+    const token = $("#cl-wa-token-"+i).value.trim();
+    const secret = $("#cl-wa-secret-"+i).value.trim();
+    const verify = $("#cl-wa-verify-"+i).value.trim();
+    if(token)  body.meta_access_token = token;    // omit → keep current
+    if(secret) body.meta_app_secret = secret;
+    if(verify) body.meta_verify_token = verify;
+    await action(b, () => api(`/clinics/${b.dataset.waSave}/whatsapp-config`,
+      {method:"PUT", json:body}),
+      "WhatsApp config saved", () => clinicsView(), "Saving…");
+  });
   $$("button[data-rotate]", box).forEach(b=>b.onclick=async ()=>{
     if(!confirm(`Issue a new token for ${b.dataset.name}? The old token stops working immediately.`)) return;
     await action(b, async () => {
@@ -1331,3 +1404,4 @@ if(S.token){
 </script>
 </body>
 </html>
+ 

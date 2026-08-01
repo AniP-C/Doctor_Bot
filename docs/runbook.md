@@ -172,50 +172,73 @@ Clinic A's token, cannot see or touch Clinic B's data under any
 circumstance — verified by the auth tests. Any number of clinics can exist
 in the registry and be managed independently from the dashboard.
 
-**WhatsApp send/receive — single number for the whole deployment, today.**
-`get_channel()` (`app/channels/factory.py`) builds **one** `MetaCloudChannel`
-instance from **one** `.env` value: `META_PHONE_NUMBER_ID` (+ one
-`META_ACCESS_TOKEN`). Every outbound send — every reply, every reminder,
-every staff message, for *every* clinic — goes out through that single
-WhatsApp Business number, regardless of which clinic's number the patient
-actually messaged.
+**WhatsApp send/receive — now per-clinic (each clinic can have its own number).**
+As of 2026-07-24, each clinic can carry its OWN Meta credentials
+(`clinics.meta_phone_number_id` + `clinics.meta_access_token`). At send time
+`get_channel_for_clinic()` (`app/channels/factory.py`) picks that clinic's own
+channel, so its replies, reminders, and staff sends go out **from its own
+WhatsApp number**. A clinic with no credentials configured falls back to the
+shared `.env` number (`META_PHONE_NUMBER_ID`) — so single-number setups behave
+exactly as before, unchanged.
 
-Concretely: `clinics.whatsapp_number` is used only to figure out *which
-clinic's data* an inbound message belongs to (tenant resolution). It is
-**not** wired to which number the reply goes out from. So if you register a
-second clinic with a real, different WhatsApp Business number (as happened
-here — see the DivyaDrishti Eye Center clinic), two things determine
-whether it actually works over WhatsApp:
 
-1. **Inbound**: only works if that number is *also* a real number
-   registered under the *same* Meta App/WABA as the one already connected,
-   and subscribed to the same webhook — otherwise Meta never calls your
-   webhook for messages sent to it at all.
-2. **Outbound**: even if inbound works, replies for that clinic's patients
-   still go out from whatever `META_PHONE_NUMBER_ID` is configured — i.e.
-   the *first* clinic's number, not that clinic's own number. To a patient,
-   this looks like their reply arrived from the wrong business/number.
+Set a clinic's own number in the dashboard: **Clinics (admin) → the clinic's
+"WhatsApp…" button** → enter its Meta phone number ID + access token → Save
+(or fill these in on the "+ Add clinic" form at onboarding). Clear the phone
+number ID and save to revert a clinic to the shared number. The access token is
+write-only: the API never returns it (only a `has_whatsapp_config` flag and the
+non-secret `meta_phone_number_id`).
 
-**Practical implication right now:** only the one clinic whose WhatsApp
-number matches the configured `META_PHONE_NUMBER_ID` has genuinely working
-two-way WhatsApp chat. Additional clinics registered in the system get full
-dashboard/data isolation (own token, own patients, own everything) but
-**not** an independently working WhatsApp number, unless the app is
-extended to hold Meta credentials *per clinic* and pick the right one at
-send time — that's a real code change, not a config toggle. Say the word
-and I'll scope and build that (it's a natural next step given you're now
-adding real second clinics).
+**Numbers on a SEPARATE Meta app are now supported too** (2026-07-24). A clinic
+can carry its own `meta_app_secret` + `meta_verify_token` (dashboard: Clinics →
+the clinic's "WhatsApp…" button, or the "+ Add clinic" form). Then:
+
+- **Inbound signature**: the single `/webhook/meta` resolves which clinic a
+  webhook is for (from the recipient number in the payload) and verifies the
+  signature against **that clinic's own App Secret** if set, else the global
+  one. A number on its own app must be signed by its own app's secret — the
+  global secret is not accepted for it (and vice-versa). See
+  `_verify_inbound_signature` in `app/main.py`.
+- **GET handshake**: `/webhook/meta` (GET) accepts the global verify token OR
+  any clinic's own `meta_verify_token`, so a separate app can complete its own
+  subscription handshake.
+- **Outbound**: sends from the clinic's own `meta_phone_number_id` with its own
+  access token (else the shared token).
+
+**What you still must do Meta-side for a separate-app clinic** (facts, not app
+limits):
+
+1. Set that clinic's **App Secret** in the dashboard (Meta App dashboard →
+   Settings → Basic → App Secret). Without it, its inbound messages fail the
+   signature check (403) and the bot won't reply.
+2. In that Meta app, configure the WhatsApp **webhook**: callback URL
+   `https://<ngrok>/webhook/meta`, verify token = the global one (or the
+   clinic's own if you set one), and subscribe to the **messages** field.
+3. Add your test phone to that app's **allowed recipients** (test numbers only
+   message whitelisted numbers).
+4. Use a **permanent System-User token**, not the ~24h temporary one.
+
+One webhook URL still serves every app — you do NOT need multiple ngrok
+tunnels. All numbers point at the same `/webhook/meta`; the app sorts out which
+clinic (and which secret) each request belongs to by the number it was sent to.
 
 **How multiple *staff/users* interact today, concretely:**
 - One admin (holds `INTERNAL_API_TOKEN`) sees and manages every clinic from
-  one login, including adding/removing clinics and issuing their tokens.
-- Each clinic's own staff hold only their clinic's token, see only their
-  own dashboard data, and — for the one clinic wired to the real
-  `META_PHONE_NUMBER_ID` — their patients message and get replies on that
-  one shared number. There's no per-staff-member login yet (no accounts,
-  roles, or audit-by-user); everyone signed into a given token acts as that
-  same shared identity (see `entered_by`, a free-text name field, not real
-  auth).
+  one login, including adding/removing clinics, issuing their tokens, and
+  configuring each clinic's own WhatsApp number.
+- Each clinic's own staff hold only their clinic's token and see only their
+  own dashboard data; their patients message and get replies on **that
+  clinic's own number** if configured, else the shared number. There's no
+  per-staff-member login yet (no accounts, roles, or audit-by-user); everyone
+  signed into a given token acts as that same shared identity (see
+  `entered_by`, a free-text name field, not real auth).
+
+**Clinic location / directions:** each clinic profile now carries an address
+(free text, e.g. "Plot 27, behind City School") and a Google Maps link
+(`clinic_profiles.maps_url`). When a patient asks for directions/location/
+timings, the reply includes the address and a tappable "📍 Directions:" maps
+link. Set both on the "+ Add clinic" form at onboarding, or later in
+**Clinic info → Timings & address**.
 
 ---
 

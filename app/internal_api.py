@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Uploa
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.channels.base import ChannelSendError, OutboundMessage
-from app.channels.factory import get_channel
+from app.channels.factory import get_channel, get_channel_for_clinic
 from app.config import settings
 from app.db import get_session_factory, tenant_session
 from app.repositories import (
@@ -149,6 +149,16 @@ def _clinic_admin_json(clinic) -> dict:
         "timezone": clinic.timezone,
         "is_active": clinic.is_active,
         "has_token": clinic.dashboard_token is not None,
+        # phone_number_id is not a secret (it's in every webhook payload), so
+        # it's safe to surface for the admin UI. The access TOKEN is a secret
+        # and is NEVER returned — only a boolean that it's set.
+        "meta_phone_number_id": clinic.meta_phone_number_id,
+        "has_whatsapp_config": bool(
+            clinic.meta_phone_number_id or clinic.meta_access_token
+        ),
+        # App secret + verify token are secrets — expose only "is it set".
+        "has_app_secret": clinic.meta_app_secret is not None,
+        "has_verify_token": clinic.meta_verify_token is not None,
     }
 
 
@@ -353,10 +363,29 @@ def list_clinics_endpoint(
 _E164_RE = re.compile(r"^\+[1-9]\d{6,14}$")
 
 
+def _clean_optional(value: str | None) -> str | None:
+    """'' / whitespace / None → None; otherwise the stripped string."""
+    if value is None:
+        return None
+    return value.strip() or None
+
+
 class ClinicCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     whatsapp_number: str = Field(min_length=3, max_length=32)
     timezone: str = Field(default="Asia/Kolkata", max_length=64)
+    # Per-clinic WhatsApp (optional): leave blank to use the shared default
+    # number from .env. When set, this clinic sends from its own number.
+    meta_phone_number_id: str | None = Field(default=None, max_length=64)
+    meta_access_token: str | None = Field(default=None, max_length=1024)
+    # For a clinic on its OWN Meta app (optional): its App Secret verifies that
+    # clinic's inbound webhooks; verify token is its GET-handshake token (a
+    # clinic can reuse the global verify token instead of setting one).
+    meta_app_secret: str | None = Field(default=None, max_length=256)
+    meta_verify_token: str | None = Field(default=None, max_length=128)
+    # Location (optional): patient-facing, shown when they ask for directions.
+    address: str | None = Field(default=None, max_length=1000)
+    maps_url: str | None = Field(default=None, max_length=500)
 
     @field_validator("whatsapp_number")
     @classmethod
@@ -383,9 +412,20 @@ def create_clinic_endpoint(
     """Onboard a new clinic and auto-generate its dashboard token in one step
     — no more dropping to scripts/create_clinic.py + scripts/set_clinic_token.py
     by hand. The token is returned ONCE; it is never shown again (same
-    discipline as the CLI script)."""
+    discipline as the CLI script).
+
+    Optionally captures the clinic's own WhatsApp credentials (so it sends from
+    its own number) and its location (address + Google Maps link) right at
+    onboarding — all optional, each backward-compatible with the shared setup.
+    """
     _require_admin(auth)
     number = body.whatsapp_number.strip()
+    phone_number_id = _clean_optional(body.meta_phone_number_id)
+    access_token = _clean_optional(body.meta_access_token)
+    app_secret = _clean_optional(body.meta_app_secret)
+    verify_token = _clean_optional(body.meta_verify_token)
+    address = _clean_optional(body.address)
+    maps_url = _clean_optional(body.maps_url)
     with factory() as session:
         if clinics.get_clinic_by_whatsapp_number(session, number) is not None:
             raise HTTPException(
@@ -397,12 +437,32 @@ def create_clinic_endpoint(
         )
         token = secrets.token_urlsafe(32)
         clinics.set_dashboard_token(session, clinic, token)
+        if phone_number_id or access_token or app_secret or verify_token:
+            clinics.set_whatsapp_config(
+                session, clinic,
+                meta_phone_number_id=phone_number_id,
+                meta_access_token=access_token,
+                meta_app_secret=app_secret,
+                meta_verify_token=verify_token,
+            )
         audit.log_event(
             session, clinic_id=clinic.id, event_type="clinic_created",
-            payload={"name": clinic.name},
+            payload={"name": clinic.name, "own_whatsapp": bool(phone_number_id or access_token)},
         )
         session.commit()
-        return {"clinic": _clinic_admin_json(clinic), "dashboard_token": token}
+        clinic_id = clinic.id
+        clinic_json = _clinic_admin_json(clinic)
+
+    # Seed the location into the clinic profile (a tenant-scoped table) so the
+    # directions/timings reply can serve it. Separate tenant_session because
+    # the profile is under RLS while the clinics registry is not.
+    if address or maps_url:
+        with tenant_session(clinic_id, session_factory=factory) as session:
+            clinic_profiles.upsert_profile(
+                session, clinic_id=clinic_id, address=address, maps_url=maps_url
+            )
+
+    return {"clinic": clinic_json, "dashboard_token": token}
 
 
 @router.post("/clinics/{clinic_id}/deactivate")
@@ -463,6 +523,45 @@ def rotate_clinic_token_endpoint(
         )
         session.commit()
         return {"clinic": _clinic_admin_json(clinic), "dashboard_token": token}
+
+
+class WhatsappConfig(BaseModel):
+    # Every field: null = leave unchanged (so you can edit one without
+    # re-pasting the secrets), "" = clear (fall back to the shared default),
+    # any value = replace. phone_number_id is non-secret; the others are.
+    meta_phone_number_id: str | None = Field(default=None, max_length=64)
+    meta_access_token: str | None = Field(default=None, max_length=1024)
+    meta_app_secret: str | None = Field(default=None, max_length=256)
+    meta_verify_token: str | None = Field(default=None, max_length=128)
+
+
+@router.put("/clinics/{clinic_id}/whatsapp-config")
+def set_clinic_whatsapp_config_endpoint(
+    clinic_id: str,
+    body: WhatsappConfig,
+    factory=Depends(get_db_factory),
+    auth: AuthContext = Depends(require_internal_token),
+) -> dict:
+    """Set/update a clinic's own WhatsApp (Meta) credentials so it sends from —
+    and (for a clinic on its own Meta app) receives on — its own number.
+    Admin-only. Secrets are never returned — the response only reports whether
+    each is present."""
+    _require_admin(auth)
+    with factory() as session:
+        clinic = _get_clinic_or_404(session, clinic_id)
+        clinics.set_whatsapp_config(
+            session, clinic,
+            meta_phone_number_id=body.meta_phone_number_id,
+            meta_access_token=body.meta_access_token,
+            meta_app_secret=body.meta_app_secret,
+            meta_verify_token=body.meta_verify_token,
+        )
+        audit.log_event(
+            session, clinic_id=clinic.id, event_type="clinic_whatsapp_config_set",
+            payload={"has_config": bool(clinic.meta_phone_number_id or clinic.meta_access_token)},
+        )
+        session.commit()
+        return _clinic_admin_json(clinic)
 
 
 @router.get("/overview")
@@ -800,8 +899,9 @@ def send_review_request_endpoint(
         patient = patients.get_patient(session, clinic_id=clinic.id, patient_id=review.patient_id)
         if patient is None:
             raise HTTPException(status_code=404, detail="Unknown patient")
+        send_channel = get_channel_for_clinic(clinic, fallback=channel)
         sid = _send_or_error(
-            channel,
+            send_channel,
             OutboundMessage(
                 to=patient.phone_e164,
                 text=reviews_flow.STEP1_TEXT,
@@ -1059,6 +1159,7 @@ def send_staff_message(
     require pre-approved templates (a later session).
     """
     clinic = _resolve_clinic(factory, body.clinic_whatsapp_number, auth)
+    channel = get_channel_for_clinic(clinic, fallback=channel)
     with tenant_session(clinic.id, session_factory=factory) as session:
         patient = _sendable_patient(session, clinic, body.patient_phone)
         sid = _send_or_error(channel, OutboundMessage(to=patient.phone_e164, text=body.text))
@@ -1115,6 +1216,7 @@ async def notify_report_ready(
     patient's tap reopens the window.
     """
     clinic = _resolve_clinic(factory, clinic_whatsapp_number, auth)
+    channel = get_channel_for_clinic(clinic, fallback=channel)
     stored_name = await _store_optional_upload(file)
     attach = send_file and stored_name is not None
     if send_file and stored_name is None:
@@ -1205,13 +1307,14 @@ _PROFILE_DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 class ClinicProfileUpdate(BaseModel):
     clinic_whatsapp_number: str
     address: str | None = Field(default=None, max_length=1000)
+    maps_url: str | None = Field(default=None, max_length=500)
     google_review_url: str | None = Field(default=None, max_length=500)
     # {"mon": [["09:00","13:00"], ["17:00","20:00"]], ...} — omit/blank a day = closed.
     timings: dict[str, list[list[str]]] | None = None
     # [{"name": "Eye checkup", "description": "..."}, ...] — description optional.
     services: list[dict] | None = None
 
-    @field_validator("address", "google_review_url")
+    @field_validator("address", "maps_url", "google_review_url")
     @classmethod
     def _blank_to_none(cls, value: str | None) -> str | None:
         if value is None:
@@ -1265,6 +1368,7 @@ def get_clinic_profile(
         p = clinic_profiles.get_profile(session, clinic_id=clinic.id)
         return {
             "address": p.address if p else None,
+            "maps_url": p.maps_url if p else None,
             "timings": p.timings if p else None,
             "services": p.services if p else None,
             "google_review_url": p.google_review_url if p else None,
@@ -1288,6 +1392,7 @@ def save_clinic_profile(
             timings=body.timings,
             services=body.services,
             google_review_url=body.google_review_url,
+            maps_url=body.maps_url,
         )
         audit.log_event(
             session,
@@ -1295,6 +1400,7 @@ def save_clinic_profile(
             event_type="clinic_profile_updated",
             payload={
                 "has_address": body.address is not None,
+                "has_maps_url": body.maps_url is not None,
                 "has_timings": body.timings is not None,
                 "has_services": body.services is not None,
                 "has_review_url": body.google_review_url is not None,

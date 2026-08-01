@@ -49,7 +49,8 @@ def _timing_lines(timings: dict) -> list[str]:
 
 
 def format_timings_reply(clinic_name: str, profile: ClinicProfile | None) -> str:
-    if profile is None or (not profile.timings and not profile.address):
+    maps_url = getattr(profile, "maps_url", None) if profile else None
+    if profile is None or (not profile.timings and not profile.address and not maps_url):
         return TIMINGS_NOT_SET
     parts = [f"{clinic_name} — timings & address", ""]
     if profile.timings:
@@ -58,6 +59,10 @@ def format_timings_reply(clinic_name: str, profile: ClinicProfile | None) -> str
         if profile.timings:
             parts.append("")
         parts.append(f"Address: {profile.address}")
+    if maps_url:
+        # A tappable Google Maps link for directions — operator-entered, sent
+        # verbatim (never AI-generated), same as the address.
+        parts.append(f"📍 Directions: {maps_url}")
     return "\n".join(parts)
 
 
